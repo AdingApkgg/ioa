@@ -115,6 +115,14 @@ footer{color:#66738a;font-size:12px;justify-content:center;gap:7px}
 .workspace #credentials :is(p,label){overflow-wrap:anywhere}
 .workspace .task{margin-top:12px}
 .workspace .task input{margin-top:10px}
+.totp-setup{display:grid;gap:10px;margin-top:18px}
+.totp-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.totp-options button{padding-inline:6px}
+.totp-setup .sub-link{margin:0;min-height:40px;justify-self:start}
+.totp-setup .notice{margin:0 0 8px}
+.totp-setup code{user-select:all;-webkit-user-select:all}
+.workspace .totp-qr svg{display:block;width:min(100%,224px);height:auto;margin:0 auto 8px}
+.totp-qr{text-align:center}
 .workspace .activity{margin-top:10px;padding:10px 0;border-bottom:1px solid #e5e9f3}
 .workspace .notice code{margin:10px 0;font:600 14px/1.8 ui-monospace,monospace;overflow-wrap:anywhere}
 .workspace .task select{margin:10px 0}

@@ -14,6 +14,7 @@ import { alertText } from "../../../packages/auth/health";
 import { permissions, type StaffRole } from "../../../packages/auth/staff";
 import type { links } from "../../api/external";
 import type { operations, securityOverview } from "../../api/security";
+import { parseTotpSetup, TotpSetup } from "./components/totp-setup";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { post } from "./lib/api";
@@ -272,7 +273,7 @@ export function Security({
 }) {
   const result = new URLSearchParams(location.search).get("link");
   const [codes, setCodes] = useState<string[]>([]);
-  const [secret, setSecret] = useState("");
+  const [setup, setSetup] = useState<ReturnType<typeof parseTotpSetup> | null>(null);
   return (
     <div className="columns">
       <div>
@@ -289,29 +290,25 @@ export function Security({
           <p>
             登录后使用身份验证器生成 6 位动态码。审核和领取应用密钥需要在最近 10 分钟内完成验证。
           </p>
-          {!info.enabled && !secret && (
+          {!info.enabled && !setup && (
             <Task
               password
+              refresh={false}
               title="设置两步验证"
               run={async (data) => {
                 const result = await factor("two-factor/enable", data);
-                setSecret(new URL(result.totpURI).searchParams.get("secret") ?? "");
+                setSetup(parseTotpSetup(result.totpURI, email));
                 setCodes(result.backupCodes);
               }}
             />
           )}
-          {secret && !info.enabled && (
-            <div className="notice">
-              在身份验证器中手动添加账户 {email}，输入下方设置密钥。
-              <code data-secret="totp">{secret}</code>
-            </div>
-          )}
-          {(secret || info.enabled) && (
+          {setup && !info.enabled && <TotpSetup setup={setup} />}
+          {(setup || info.enabled) && (
             <Task
               title="验证动态码"
               run={async (data) => {
                 await factor("two-factor/verify-totp", data);
-                setSecret("");
+                setSetup(null);
               }}
             >
               <Input
@@ -325,7 +322,7 @@ export function Security({
               />
             </Task>
           )}
-          {codes.length > 0 && (
+          {!setup && codes.length > 0 && (
             <div className="notice">
               请离线保存以下一次性恢复码。<code data-secret="backup">{codes.join(" ")}</code>
               <button type="button" onClick={() => setCodes([])}>

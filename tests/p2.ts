@@ -102,6 +102,35 @@ async function checkMailQuality(admin: Page, sql: (text: string) => Promise<stri
   }
 }
 
+// 在独立标签页重放本次配置，避免第二次启用导致密钥轮换。
+// 无头 Chromium 请求打开外部程序后可能不再向该标签页分发输入事件。
+async function checkHandoff(page: Page, uri: string) {
+  const tab = await page.context().newPage();
+  try {
+    tab.setDefaultTimeout(8000);
+    await tab.setViewportSize({ width: 390, height: 844 });
+    await tab.route(`${origin}/api/auth/two-factor/enable`, (route) =>
+      route.fulfill({ json: { totpURI: uri, backupCodes: [] } }),
+    );
+    await tab.goto(`${origin}/security`);
+    const mfa = tab.locator("#mfa");
+    await mfa.getByLabel("当前密码").fill("fixture");
+    await mfa.getByRole("button", { name: "设置两步验证" }).click();
+    const nav = await page.context().newCDPSession(tab);
+    await nav.send("Page.enable");
+    let opened = false;
+    nav.on("Page.frameRequestedNavigation", (event) => {
+      if (event.url === uri) opened = true;
+    });
+    await mfa.getByRole("button", { name: "打开验证器" }).click();
+    await mfa.getByText(/如果没有跳转/).waitFor();
+    assert(opened);
+  } finally {
+    await tab.close();
+    await page.bringToFront();
+  }
+}
+
 export async function acceptance(browser: Browser, admin: Page, dev: Page, oidc: OAuthTest) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const p = await ctx.newPage();
@@ -239,15 +268,54 @@ export async function acceptance(browser: Browser, admin: Page, dev: Page, oidc:
   await cdp.detach();
   console.log("PASS Chromium virtual CTAP2 UV passkey enrollment, sign-in, last use and removal");
   const mfa = p.locator("#mfa");
+  await p.setViewportSize({ width: 320, height: 740 });
   await mfa.getByLabel("当前密码").fill(password);
+  const enabling = p.waitForResponse(`${origin}/api/auth/two-factor/enable`);
   await button("设置两步验证").click();
-  const secret = await p.locator('[data-secret="totp"]').innerText();
-  const key = await p.locator('[data-secret="backup"]').innerText();
-  const uri = `otpauth://totp/ioa?secret=${secret.trim()}`;
+  const { totpURI: uri } = await (await enabling).json();
+  const secret = new URL(uri).searchParams.get("secret");
+  assert(secret);
+  await button("打开验证器").waitFor();
+  assert(!(await mfa.innerHTML()).includes(secret));
+  assert.equal(await mfa.locator("[data-secret]").count(), 0);
+  // 不向构建机的系统剪贴板写入测试凭据。
+  await p.evaluate((expected) => {
+    let first = true;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(text: string) {
+          if (!first || text !== expected) throw new DOMException("NotAllowedError");
+          first = false;
+        },
+      },
+    });
+  }, secret);
+  await button("复制密钥").click();
+  await mfa.getByText(/密钥已复制/).waitFor();
+  await button("复制密钥").click();
+  await mfa.getByText(/无法自动复制/).waitFor();
+  assert((await mfa.locator('[data-secret="totp"]').innerText()) === secret);
+  await p.evaluate(() => Reflect.deleteProperty(navigator, "clipboard"));
+  await button("显示二维码").click();
+  const qr = mfa.locator(".totp-qr svg");
+  await qr.waitFor();
+  assert((await qr.locator("path").count()) >= 2);
+  assert(await qr.evaluate((el) => el.getBoundingClientRect().width >= 180));
+  assert.equal(await mfa.locator("[data-secret]").count(), 0);
+  assert(await mfa.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await button("隐藏二维码").click();
+  await qr.waitFor({ state: "detached", timeout: 1500 });
+  await checkHandoff(p, uri);
   await mfa.getByLabel("动态码").fill(await totp(uri));
   await button("验证动态码").click();
   await mfa.getByText("已验证", { exact: true }).waitFor();
+  assert.equal(await mfa.locator(".totp-setup").count(), 0);
+  const key = await mfa.locator('[data-secret="backup"]').innerText();
   await button("已保存，隐藏恢复码").click();
+  await mfa.locator('[data-secret="backup"]').waitFor({ state: "detached" });
+  await p.setViewportSize({ width: 1280, height: 900 });
+  console.log("PASS mobile TOTP handoff, copy, manual fallback, local QR and hidden secrets");
   await logout();
   await p.goto(oidc.authorize());
   await p.getByLabel("邮箱", { exact: true }).fill(email);
