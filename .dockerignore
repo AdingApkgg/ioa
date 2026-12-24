@@ -18,3 +18,5 @@
 !apps/web/build/client/**
 
 !deploy/Caddyfile.prod
+!dist/caddy
+!dist/edge-health

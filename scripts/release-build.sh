@@ -21,10 +21,11 @@ VITE_IOA_PRODUCTION=1 VITE_DEMO_ORIGIN="" timeout 100 bun run build
 if grep -rqlE '127\.0\.0\.1:28671|本地测试环境' apps/web/build/client/;then
   echo 'unexpected demo configuration in production output' >&2; exit 1
 fi
+bash scripts/build-edge.sh
 for service in api web; do
   ref="ioa-$service:$version"
   if timeout 5 docker image inspect "$ref" >/dev/null 2>&1;then echo 'release tag already exists' >&2; exit 1;fi
-  timeout 150 docker build --network none --pull=false -t "$ref" -f "deploy/$service.production.Dockerfile" .
+  timeout -k 12 300 docker build --network none --pull=false -t "$ref" -f "deploy/$service.production.Dockerfile" .
   printf 'IOA_%s_IMAGE=%s\n' "${service^^}" "$(timeout 5 docker image inspect --format '{{.Id}}' "$ref")" >>"$out/images.env"
 done
 cp deploy/{compose.production.yaml,init.sh,permissions.sql,bootstrap-operator.sql,staff-role.sql,Caddyfile.prod} scripts/database.sh "$out/"

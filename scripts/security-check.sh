@@ -24,12 +24,7 @@ flags=(--scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 -
 "$bin/trivy" fs "${flags[@]}" --skip-dirs node_modules .
 if [[ $# == 2 ]];then
   bash scripts/verify-release.sh "$1" "$2"
-  # 同一镜像归档有两个标签，按清单中声明的镜像 ID 分别扫描。
-  for service in API WEB;do
-    image=$(sed -n "s/^IOA_${service}_IMAGE=//p" "$1/images.env")
-    [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
-    "$bin/trivy" image "${flags[@]}" --image-src docker "$image"
-  done
+  IOA_TRIVY_BIN="$bin/trivy" bash scripts/scan-images.sh "$1"
 else
   [[ $# == 0 ]]
 fi

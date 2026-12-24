@@ -75,7 +75,7 @@ export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
 export WEB_OWNER_PASSWORD="$(openssl rand -hex 24)"
 export REVIEW_PASSWORD="$(openssl rand -hex 16)"
 export DEMO_PASSWORD="$(openssl rand -hex 16)"
-compose(){ timeout -k 10 150 docker compose "$@"; }
+compose(){ timeout -k 15 300 docker compose "$@"; }
 finish(){
   rc=$?
   trap - EXIT

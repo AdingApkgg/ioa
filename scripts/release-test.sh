@@ -69,6 +69,7 @@ if [[ ${IOA_PACKAGE:-0} == 1 ]];then
   release_tags "$out"
   timeout 150 docker image load -i "$out/images.tar.gz"
   check_tags "$out"
+  if [[ ${IOA_SCAN_IMAGES:-0} == 1 ]];then bash scripts/scan-images.sh "$out";fi
   echo 'PASS invalid pin refused, imported release matches both image IDs'
 else
   [[ ${1:-} != p4 ]]

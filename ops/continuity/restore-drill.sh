@@ -27,10 +27,13 @@ finish(){
 trap finish EXIT
 decrypt(){ timeout 300 gpg --batch --no-symkey-cache --pinentry-mode loopback --passphrase-file secrets/backup.key -d "$root/$name/$1.gpg"; }
 decrypt secrets | cmp - secrets/production.env
-cid=$(timeout 20 docker run -d --rm --network none --pull never --log-driver none --memory 768m --cpus 1 --pids-limit 96 --security-opt no-new-privileges:true --tmpfs /var/lib/postgresql:size=512m,mode=0700 --tmpfs /var/run/postgresql --tmpfs /tmp --read-only -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=ioa -e POSTGRES_DB=recovery "$image" postgres -c listen_addresses='' -c log_statement=none)
+pguid=$(timeout 20 docker compose exec -T postgres id -u postgres)
+[[ "$pguid" =~ ^[1-9][0-9]{0,7}$ ]]
+cid=$(timeout -k 10 120 docker run --user postgres -d --rm --network none --pull never --log-driver none --memory 768m --cpus 1 --pids-limit 96 --security-opt no-new-privileges:true --tmpfs /var/lib/postgresql:size=512m,mode=0700,uid="$pguid" --tmpfs /var/run/postgresql:mode=0700,uid="$pguid" --tmpfs /tmp --read-only -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=ioa -e POSTGRES_DB=recovery "$image" postgres -c listen_addresses='' -c log_statement=none)
 [[ $cid =~ ^[0-9a-f]{64}$ ]]
 test "$(timeout 6 docker inspect --format '{{.HostConfig.NetworkMode}}' "$cid")" = none
 for n in {1..30}; do
+  test "$(timeout 6 docker inspect --format '{{.State.Running}}' "$cid")" = true
   if timeout 4 docker exec "$cid" sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U ioa -d recovery';then break;fi
   sleep 1
 done

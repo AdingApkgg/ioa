@@ -67,6 +67,8 @@ jobs:
           docker compose version
           docker buildx version
           test -x "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
+          test "$(go version)" = "go version go1.27.5 linux/amd64"
+          command -v trivy
           command -v gpg
           command -v jq
           command -v rsync

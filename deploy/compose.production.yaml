@@ -192,7 +192,7 @@ services:
     ports: ["127.0.0.1:${IOA_PORT:-18180}:80"]
     healthcheck:
       test:
-        ["CMD", "wget", "--header=Host: ioa.saop.cc", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+        ["CMD", "/usr/bin/edge-health"]
       interval: 5s
       timeout: 3s
       retries: 10

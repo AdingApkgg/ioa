@@ -21,6 +21,7 @@ case "${1:-p4}" in
   p4) bun run test:p4 ;;
   *) exit 2 ;;
 esac
+if [[ ${1:-} == p10 ]]; then export IOA_SCAN_IMAGES=1;fi
 IOA_PACKAGE=1 bash scripts/release-test.sh p4
 stage=${1:-p4}
 echo "PASS ${stage^^} full acceptance"
