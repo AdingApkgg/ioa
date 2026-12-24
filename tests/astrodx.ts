@@ -130,11 +130,15 @@ export async function community(user: Page, client: string, secret: string) {
       "sleep 3; bun run db:migrate; exec bun ./build/server/index.js",
     );
     let ready = false;
-    for (let i = 0; i < 48; i++) {
+    // 冷启动包括空库迁移与社区构建首次加载。只有实际登录选项返回 iOA 才算就绪。
+    const deadline = Date.now() + 90000;
+    let readiness = "offline";
+    while (Date.now() < deadline) {
       await Bun.sleep(500);
       const r = await fetch(`${demo}/api/v1/login-options`, {
         signal: AbortSignal.timeout(1000),
       }).catch(() => null);
+      readiness = r ? String(r.status) : "offline";
       if (r?.ok && (await r.json()).ioa) {
         ready = true;
         break;
@@ -144,6 +148,7 @@ export async function community(user: Page, client: string, secret: string) {
       const output = await docker("logs", "--tail", "20", server);
       console.log(
         "Community readiness",
+        readiness,
         output
           .split("\n")
           .filter(
