@@ -20,6 +20,10 @@ services:
   api:
     environment:
       IOA_P3_PEER: "1"
+      IOA_GOOGLE_CLIENT_ID: isolated-google
+      IOA_GITHUB_CLIENT_ID: isolated-github
+      IOA_GOOGLE_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
+      IOA_GITHUB_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
       IOA_LINK_CLIENT_ID: ioa
       IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:?}
       IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}

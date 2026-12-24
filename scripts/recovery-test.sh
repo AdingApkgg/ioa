@@ -8,7 +8,7 @@ IFS= read -r proof
 scratch=$(mktemp -d /dev/shm/ioa-recover-XXXXXXXX)
 target="ioarestore$(openssl rand -hex 6)"
 export IOA_TEST_IMAGE="$COMPOSE_PROJECT_NAME-api"
-compose(){ timeout 55 docker compose "$@"; }
+compose(){ timeout -k 8 125 docker compose "$@"; }
 cold(){ compose -p "$target" -f "$PWD/deploy/compose.recovery.yaml" "$@"; }
 finish(){
   rc=$?

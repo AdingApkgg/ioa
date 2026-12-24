@@ -269,7 +269,7 @@ export function Security({
 }: {
   info: Overview;
   email: string;
-  external: Awaited<ReturnType<typeof links>>;
+  external: Awaited<ReturnType<typeof links>> & { providers?: { name: string; issuer: string }[] };
 }) {
   const result = new URLSearchParams(location.search).get("link");
   const [codes, setCodes] = useState<string[]>([]);
@@ -391,9 +391,23 @@ export function Security({
         </section>
         <section className="sheet">
           <h2>外部账号</h2>
-          <p>验证双方身份后建立关联。绑定不会合并资料，仍请使用 iOA 登录。</p>
+          <p>请先验证双方身份。绑定后可用已关联的 GitHub 或 Google 登录，不按邮箱合并资料。</p>
           {result === "failed" && <p role="alert">未能绑定，请检查账号归属或重新发起。</p>}
-          {!external.issuer && <p>暂未开放新的绑定。</p>}
+          {!external.issuer && !external.providers?.length && <p>暂未开放新的绑定。</p>}
+          {external.providers?.map(
+            ({ name, issuer }) =>
+              !external.rows.some((r) => r.issuer === issuer) && (
+                <Task
+                  key={issuer}
+                  title={name === "github" ? "绑定 GitHub" : "绑定 Google"}
+                  password
+                  run={async (data) => {
+                    const { url } = await post("external/start", { ...data, provider: name });
+                    location.assign(url);
+                  }}
+                />
+              ),
+          )}
           {external.rows.map((row) => (
             <details key={row.id}>
               <summary>{row.issuer} · 已绑定</summary>

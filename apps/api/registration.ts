@@ -19,8 +19,11 @@ const invitations = new Set(
 );
 export async function registrationFlags(cache: RedisClient) {
   const active = !(await policy()).paused && !(await temporaryPause(cache));
+  const mode = process.env.IOA_REGISTRATION === "public" ? "public" : "invite";
   return {
-    open: active && process.env.IOA_REGISTRATION === "public",
+    mode,
+    paused: !active,
+    open: active && mode === "public",
     invitations: active && invitations.size > 0,
   };
 }

@@ -11,8 +11,9 @@ test ! -e "$IOA_COMMUNITY_DIR/apps/community/.env"
 format=()
 if [[ ! -e "$IOA_PREVIOUS_DIR/release.info" ]]; then format=(legacy-p3);fi
 bash scripts/verify-release.sh "$IOA_PREVIOUS_DIR" "$IOA_PREVIOUS_SHA256" "${format[@]}"
-if [[ ${1:-} == p7 || ${1:-} == p8 || ${1:-} == p9 ]]; then bun run test:p7; else bun run p2; fi
+if [[ ${1:-} == p7 || ${1:-} == p8 || ${1:-} == p9 || ${1:-} == p10 ]]; then bun run test:p7; else bun run p2; fi
 case "${1:-p4}" in
+  p10) python3 -B tests/continuity.py; bun run test:p9 ;;
   p9) bun run test:p9 ;;
   p8) bun run test:p8 ;;
   p6|p7) bun run test:p6 ;;

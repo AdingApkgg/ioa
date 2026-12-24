@@ -141,7 +141,9 @@ export async function finishLink(s: Current, cache: RedisClient, query: URLSearc
     p.sub.length > 255
   )
     throw new Problem("invalid_link");
-  const subject = p.sub;
+  await bindIdentity(s, issuer, p.sub);
+}
+export async function bindIdentity(s: Current, issuer: string, subject: string) {
   // 只关联不可变的 issuer + sub。外部邮箱不参与匹配，也不保留外部令牌。
   await db.transaction(async (tx) => {
     await tx.select().from(user).where(eq(user.id, s.user.id)).for("update");

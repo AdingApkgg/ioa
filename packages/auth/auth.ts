@@ -3,6 +3,8 @@ import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { oauthDeviceAuthorization, oauthProvider } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthEndpoint } from "better-auth/api";
+import { setSessionCookie } from "better-auth/cookies";
 import { jwt, twoFactor } from "better-auth/plugins";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -42,6 +44,19 @@ export const operator = async (userId?: string) => !!(await staffRole(userId));
 const reviewer = async (userId?: string) => permissions(await staffRole(userId)).review;
 // 仅当前审核事务可向 Provider 申请机器权限，异步调用之间互相隔离。
 export const machineReview = new AsyncLocalStorage<string | null>();
+// 只接受已在同一次服务器调用中核验过的绑定。HTTP 网关不开放内部入口。
+export const linkedLogin = new AsyncLocalStorage<string>();
+const linkedPath = "/ioa-linked-login";
+const secondFactor = twoFactor({
+  issuer: "iOA",
+  backupCodeOptions: { storeBackupCodes: "encrypted" },
+});
+// Better Auth 默认只匹配自身的登录端点。将绑定登录交给同一个二次验证处理器。
+for (const hook of secondFactor.hooks.after) {
+  const matches = hook.matcher;
+  hook.matcher = (ctx) =>
+    matches(ctx) || (ctx.path === linkedPath && matches({ ...ctx, path: "/sign-in/email" }));
+}
 export const auth = betterAuth({
   appName: "iOA",
   baseURL: origin,
@@ -118,7 +133,23 @@ export const auth = betterAuth({
   session: { storeSessionInDatabase: true, cookieCache: { enabled: false } },
   plugins: [
     jwt({ disableSettingJwtHeader: true }),
-    twoFactor({ issuer: "iOA", backupCodeOptions: { storeBackupCodes: "encrypted" } }),
+    secondFactor,
+    {
+      id: "ioa-linked-login",
+      endpoints: {
+        signInLinked: createAuthEndpoint(linkedPath, { method: "POST" }, async (ctx) => {
+          const uid = linkedLogin.getStore();
+          if (!uid) throw new APIError("UNAUTHORIZED");
+          const adapter = ctx.context.internalAdapter;
+          const user = await adapter.findUserById(uid);
+          if (!user?.emailVerified) throw new APIError("UNAUTHORIZED");
+          const session = await adapter.createSession(uid);
+          if (!session) throw new APIError("FORBIDDEN");
+          await setSessionCookie(ctx, { user, session });
+          return ctx.json({ ok: true });
+        }),
+      },
+    },
     passkey({
       rpID: new URL(origin).hostname,
       rpName: "iOA",

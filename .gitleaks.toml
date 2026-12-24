@@ -1,0 +1,18 @@
+title = "iOA"
+[extend]
+useDefault = true
+
+# 两个固定的合成测试向量。文件名和精确匹配值都要满足。
+[[allowlists]]
+description = "Synthetic TOTP fixture"
+condition = "AND"
+paths = ['''^apps/web/app/components/totp-setup\.test\.tsx$''']
+regexTarget = "secret"
+regexes = ['''^ABCDEFGHIJKL2345$''']
+
+[[allowlists]]
+description = "Synthetic Mailtrap signature fixture"
+condition = "AND"
+paths = ['''^tests/unit/mailtrap\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^0123456789abcdef0123456789abcdef$''']

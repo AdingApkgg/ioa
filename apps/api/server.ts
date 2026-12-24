@@ -11,6 +11,7 @@ import { platform } from "./platform";
 import { bearer, confirmation, machineResource, provider } from "./provider";
 import { router } from "./routes";
 import { secureAuth } from "./security";
+import { finishSocial } from "./social";
 
 const valkey = new RedisClient(required("VALKEY_URL"));
 const limiter =
@@ -24,6 +25,7 @@ async function allow(ip: string, path: string, perMinute?: number) {
   const limits: Record<string, number> = {
     "/sign-in/email": 12,
     registration: 12,
+    social: 18,
     identity: 10,
     "device-review": 20,
     "/device/code": 15,
@@ -38,6 +40,7 @@ async function allow(ip: string, path: string, perMinute?: number) {
 }
 const app = router(
   {
+    social: (c, name) => finishSocial(c, valkey, name),
     authorize: secureAuth(valkey, provider(valkey), allow),
     confirmation,
     allow,

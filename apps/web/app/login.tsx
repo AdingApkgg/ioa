@@ -5,7 +5,7 @@ import { Challenge } from "./components/challenge";
 import { useLanguage } from "./components/language";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { registrationStatus } from "./lib/api";
+import { post, registrationStatus } from "./lib/api";
 import { keyLogin } from "./lib/factors";
 import { submit } from "./lib/session";
 
@@ -21,7 +21,14 @@ export default function Login() {
       .then(load)
       .catch(() => {});
   }, []);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(
+    hash === "#social-failed"
+      ? t(
+          "未能登录。请先用原方式登录，在安全设置绑定外部账号。",
+          "Sign in with your original method and link the account under Security first.",
+        )
+      : "",
+  );
   return (
     <>
       {toggle}
@@ -90,6 +97,41 @@ export default function Login() {
           {busy ? t("正在登录…", "Signing in…") : t("登录并继续", "Sign in")}{" "}
           <ArrowRight size={18} />
         </Button>
+        {!search &&
+          (["google", "github"] as const).map(
+            (provider) =>
+              settings?.[provider] && (
+                <Button
+                  key={provider}
+                  type="button"
+                  variant="outline"
+                  className="mt-3"
+                  disabled={busy}
+                  onClick={async (e) => {
+                    const form = e.currentTarget.closest("form");
+                    if (!form || busy) return;
+                    setBusy(true);
+                    try {
+                      const { url } = await post("social/start", {
+                        provider,
+                        challenge: new FormData(form).get("challenge"),
+                      });
+                      location.assign(url);
+                    } catch (err) {
+                      reset((n) => n + 1);
+                      setMessage(
+                        err instanceof Error ? err.message : t("登录失败", "Sign-in failed"),
+                      );
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {provider === "google"
+                    ? t("使用 Google 登录", "Sign in with Google")
+                    : t("使用 GitHub 登录", "Sign in with GitHub")}
+                </Button>
+              ),
+          )}
       </form>
       <Button
         className="mt-3"

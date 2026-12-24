@@ -17,6 +17,10 @@ test("插件管理和任意注册接口无法通过公开网关", async () => {
   expect((await app.request("/api/auth/device")).status).toBe(404);
   for (const path of [
     "oauth2/register",
+    "oauth2/introspect",
+    "oauth2/end-session",
+    "callback/github",
+    "sign-in/social",
     "oauth2/create-client",
     "oauth2/update-client",
     "oauth2/delete-client",
@@ -37,9 +41,34 @@ test("同源检查与限流独立生效", async () => {
   expect((await post("https://other.example")).status).toBe(403);
   expect((await post(origin)).status).toBe(429);
 });
-test("准确转发发现文档", async () => {
-  expect(await (await app.request("/.well-known/oauth-authorization-server/api/auth")).text()).toBe(
-    "provider",
+test("三个发现入口只发布网关实际开放的接口", async () => {
+  const serve = async () =>
+    Response.json({
+      issuer: origin,
+      token_endpoint: "token",
+      introspection_endpoint: "hidden",
+      introspection_endpoint_auth_methods_supported: ["client_secret_post"],
+      end_session_endpoint: "hidden",
+      registration_endpoint: "hidden",
+    });
+  const gateway = router(
+    {
+      authorize: serve,
+      metadata: serve,
+      confirmation: handle,
+      healthy: async () => true,
+      allow: async () => true,
+    },
+    origin,
   );
+  for (const url of [
+    "/.well-known/oauth-authorization-server/api/auth",
+    "/api/auth/.well-known/openid-configuration",
+    "/api/auth/.well-known/oauth-authorization-server",
+  ]) {
+    const r = await gateway.request(url);
+    expect(await r.json()).toEqual({ issuer: origin, token_endpoint: "token" });
+    expect(r.headers.get("cache-control")).toBe("no-store");
+  }
   expect((await app.request("/api/auth/jwks")).status).toBe(200);
 });

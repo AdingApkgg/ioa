@@ -19,6 +19,7 @@ import {
   securityOverview,
   strong,
 } from "./security";
+import { availableProviders, startSocial } from "./social";
 import { teamAction, teamOverview } from "./team";
 import { readTraces } from "./traces";
 import { statistics, usageSummary, usageTrend } from "./usage";
@@ -49,7 +50,9 @@ export function platform(
     await next();
   });
   app.get("/team", async (c) => c.json(await teamOverview(await account(c.req.raw))));
-  app.get("/external", async (c) => c.json(await links(await account(c.req.raw))));
+  app.get("/external", async (c) =>
+    c.json({ ...(await links(await account(c.req.raw))), providers: availableProviders() }),
+  );
   app.get("/external/callback", async (c) => {
     try {
       const s = await account(c.req.raw);
@@ -146,6 +149,14 @@ export function platform(
         return c.json({ ok: true });
       }
     }
+    if (area === "social" && action === "start") {
+      if (!(await allow(c.req.header("X-Ioa-Peer") ?? "local", "social")))
+        throw new Problem("rate_limited", 429);
+      if (await auth.api.getSession({ headers: c.req.raw.headers }))
+        throw new Problem("already_signed_in", 409);
+      await challenge(body.challenge, "login");
+      return startSocial(c, cache, body.provider, null);
+    }
     const current = await account(c.req.raw);
     if (area === "device") {
       if (!(await allow(current.user.id, "device-review"))) throw new Problem("rate_limited", 429);
@@ -160,6 +171,8 @@ export function platform(
       if (current.user.twoFactorEnabled && !(await strong(cache, current)))
         throw new Problem("mfa_required", 403);
       await passwordCheck(c.req.raw.headers, body.password);
+      if (action === "start" && body.provider !== undefined)
+        return startSocial(c, cache, body.provider, current);
       return c.json(await externalAction(current, cache, action, body));
     }
     if (area === "security") {

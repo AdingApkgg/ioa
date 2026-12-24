@@ -11,6 +11,12 @@ const discover = async (path: string) => {
   assert.equal(body.issuer, issuer);
   assert.equal(body.authorization_endpoint, `${issuer}/oauth2/authorize`);
   assert.equal(body.token_endpoint, `${issuer}/oauth2/token`);
+  for (const key of Object.keys(body)) {
+    assert.doesNotMatch(
+      key,
+      /^(introspection_endpoint|end_session_endpoint|registration_endpoint|backchannel_logout|frontchannel_logout)/,
+    );
+  }
   return body;
 };
 async function compose(...args: string[]) {
@@ -33,6 +39,7 @@ await ready(demo);
 await ready(`${issuer}/jwks`);
 const info = await discover("/api/auth/.well-known/openid-configuration");
 await discover("/.well-known/oauth-authorization-server/api/auth");
+await discover("/api/auth/.well-known/oauth-authorization-server");
 assert.equal(info.jwks_uri, `${issuer}/jwks`);
 const keys = async () => (await (await fetch(info.jwks_uri)).json()).keys;
 const before = await keys();

@@ -60,6 +60,62 @@ peer.post("/token", async (c) => {
     .sign(pair.privateKey);
   return c.json({ id_token: id });
 });
+// 同一个测试凭据只对应一家提供商，授权码和访问令牌均为一次性。
+for (const provider of ["github", "google"]) {
+  const redirect = `${process.env.IOA_ORIGIN}/api/auth/callback/${provider}`;
+  const client = `isolated-${provider}`;
+  const pending = new Map<string, { challenge: string; nonce: string }>();
+  const tokens = new Set<string>();
+  peer.get(`/${provider}/authorize`, (c) => {
+    const q = c.req.query();
+    if (
+      q.redirect_uri !== redirect ||
+      q.client_id !== client ||
+      !q.state ||
+      q.code_challenge_method !== "S256" ||
+      !q.code_challenge ||
+      (provider === "google" && (!q.nonce || q.scope !== "openid"))
+    )
+      return c.text("invalid", 400);
+    const code = crypto.randomUUID();
+    pending.set(code, { challenge: q.code_challenge, nonce: q.nonce ?? "" });
+    return c.redirect(`${redirect}?${new URLSearchParams({ state: q.state, code }).toString()}`);
+  });
+  peer.post(`/${provider}/token`, async (c) => {
+    const b = await c.req.parseBody(),
+      code = String(b.code);
+    const req = pending.get(code);
+    pending.delete(code);
+    if (
+      !req ||
+      b.client_id !== client ||
+      b.client_secret !== process.env.IOA_LINK_CLIENT_SECRET ||
+      b.redirect_uri !== redirect ||
+      createHash("sha256").update(String(b.code_verifier)).digest("base64url") !== req.challenge
+    )
+      return c.text("invalid", 400);
+    if (provider === "github") {
+      const access_token = crypto.randomUUID();
+      tokens.add(access_token);
+      return c.json({ access_token, token_type: "bearer" });
+    }
+    const id_token = await new SignJWT({ nonce: req.nonce, email: "traveler@example.com" })
+      .setProtectedHeader({ alg: "ES256", kid: "peer" })
+      .setIssuer("https://accounts.google.com")
+      .setSubject("immutable-google-id")
+      .setAudience(client)
+      .setIssuedAt()
+      .setExpirationTime("2m")
+      .sign(pair.privateKey);
+    return c.json({ id_token });
+  });
+  if (provider === "github")
+    peer.get("/github/user", (c) =>
+      tokens.delete((c.req.header("Authorization") ?? "").slice(7))
+        ? c.json({ id: 4567, email: "traveler@example.com" })
+        : c.text("invalid", 401),
+    );
+}
 const receipts: { body: string; timestamp: string; signature: string }[] = [];
 peer.post("/events", async (c) => {
   receipts.push({

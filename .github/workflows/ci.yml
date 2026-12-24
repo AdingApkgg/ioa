@@ -3,6 +3,8 @@ name: iOA
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       benchmark:
@@ -10,13 +12,14 @@ on:
         default: false
         description: 在专用构建机执行 30 分钟混合负载和阶梯加压
   schedule:
+    - cron: "17 19 * * 0-5"
     - cron: "17 19 * * 6"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ioa-p0-debian
+  group: ioa-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -32,10 +35,24 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work \
             oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 \
             sh -ec 'bun install --frozen-lockfile --ignore-scripts && bun run lint && bun run check && bun run test:unit && bun run test:server'
+      - name: 验证运维脚本及告警状态转换
+        run: |
+          for file in ops/*.sh ops/continuity/*.sh scripts/*.sh; do bash -n "$file"; done
+          python3 -B tests/continuity.py
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 密钥与已修复的高危依赖检查
+        run: bash scripts/security-check.sh
   acceptance:
-    needs: checks
+    needs: [checks, security]
     # 仅受保护的主分支使用专用构建机，外部 PR 须接隔离 Runner。
-    if: github.ref == 'refs/heads/main' && github.repository == 'AdingApkgg/ioa' && vars.IOA_PRIVATE_ACCEPTANCE == 'enabled'
+    if: github.event_name != 'pull_request' && github.ref_protected && github.ref == 'refs/heads/main' && github.repository == 'AdingApkgg/ioa' && vars.IOA_PRIVATE_ACCEPTANCE == 'enabled'
     runs-on: [self-hosted, linux, ioa-p0]
     timeout-minutes: 60
     env:
@@ -53,14 +70,14 @@ jobs:
           command -v gpg
           command -v jq
           command -v rsync
-      - name: 执行 P0 至 P9、社区联调、恢复与跨版本回退
+      - name: 执行 P0 至 P10、社区联调、恢复与跨版本回退
         env:
           IOA_COMMUNITY_DIR: ${{ vars.IOA_COMMUNITY_DIR }}
           IOA_PREVIOUS_DIR: ${{ vars.IOA_PREVIOUS_DIR }}
           IOA_PREVIOUS_SHA256: ${{ vars.IOA_PREVIOUS_SHA256 }}
-        run: bun run p9
+        run: bun run p10
       - name: 执行混合负载与阶梯加压
-        if: github.event_name == 'schedule' || inputs.benchmark
+        if: (github.event_name == 'schedule' && github.event.schedule == '17 19 * * 6') || inputs.benchmark
         run: |
           bun run bench
           bun run ramp

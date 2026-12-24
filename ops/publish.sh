@@ -19,7 +19,11 @@ test -f "$rel/SHA256SUMS" && test ! -L "$rel"
 printf '%s  %s\n' "$pin" "$rel/SHA256SUMS" | sha256sum --check --strict --status
 (cd "$rel"; sha256sum --check --strict --status SHA256SUMS)
 test "$(grep '^version=' "$rel/release.info")" = "version=$version"
-grep -qx 'IOA_REGISTRATION=invite' "$envfile"
+# 仅核对运维明确指定的模式。发布本身无权改模式或取消暂停。
+expected=${4:-invite}
+[[ "$expected" == invite || "$expected" == public ]]
+check_mode(){ test "$(grep -E '^[[:space:]]*(export[[:space:]]+)?IOA_REGISTRATION[[:space:]]*=' "$envfile")" = "IOA_REGISTRATION=$expected"; }
+check_mode
 test ! -e "$rel.arch.env"
 timeout 180 docker image load -i "$rel/images.tar.gz"
 timeout 140 python3 "$base/resolve-images.py" "$rel" "$pin" >"$rel.arch.env.new"
@@ -27,6 +31,7 @@ mv "$rel.arch.env.new" "$rel.arch.env"
 timeout 750 bash "$HOME/.local/lib/ioa/backup.sh"
 exec 9>deploy.lock
 flock -w 60 9
+check_mode
 test "$(readlink current)" = "releases/$previous"
 test "$(readlink current.images.env)" = "releases/$previous.arch.env"
 test "$(stat -c %Y "$HOME/.local/state/ioa-vault/v1/.verified")" -gt "$(($(date +%s)-97200))"
@@ -72,14 +77,38 @@ with tmp.open("x") as f:f.write("\n".join(out)+"\n")
 tmp.replace(env)
 PY
 fi
+if [[ -n ${IOA_ADD_INVITE_FILE:-} ]];then
+  [[ "$expected" == invite ]]
+  python3 - "$envfile" "$IOA_ADD_INVITE_FILE" <<'PYADD'
+from pathlib import Path
+import re,sys
+env,invite=map(Path,sys.argv[1:])
+if invite.is_symlink() or invite.stat().st_mode & 511 != 384:
+    raise ValueError("private invitation file required")
+address=invite.read_text().strip().lower()
+if not re.fullmatch(r"[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}",address):
+    raise ValueError("single address required")
+lines=env.read_text().splitlines()
+[index]=[n for n,line in enumerate(lines) if line.startswith("IOA_INVITE_EMAILS=")]
+existing=lines[index].partition("=")[2]
+if not re.fullmatch(r"[a-zA-Z0-9_.+@,-]*",existing):
+    raise ValueError("unknown invite format")
+lines[index]="IOA_INVITE_EMAILS="+",".join(dict.fromkeys([*filter(None,existing.split(",")),address]))
+tmp=env.with_suffix(".next")
+with tmp.open("x") as out:
+    out.write("\n".join(lines)+"\n")
+tmp.replace(env)
+PYADD
+fi
+check_mode
 switch "$version"
 compare config --quiet
 compare run --no-deps --rm -T migrate
 compare exec -T postgres psql -U ioa -d ioa -X -q -v ON_ERROR_STOP=1 < current/permissions.sql
 compare up -d --wait --no-deps api worker caddy
 for attempt in {1..10}; do
- if python3 - <<'PY'
-import http.client,json
+ if python3 - "$expected" <<'PY'
+import http.client,json,sys
 def get(endpoint):
  c=http.client.HTTPConnection("127.0.0.1",18180,timeout=4)
  c.request("GET","/api/v1/"+endpoint, headers={"Host":"ioa.saop.cc"})
@@ -88,12 +117,17 @@ def get(endpoint):
  return json.loads(r.read())
 s=get("status")
 r=get("registration")
-if r["open"] or not (r["mailAvailable"] and r["invitations"] and r["siteKey"] and all(s[k] for k in ("identity","worker","mail"))):
+mode=sys.argv[1]
+if r["mode"]!=mode or type(r["paused"]) is not bool or r["open"] is not (mode=="public" and not r["paused"]):
+ raise SystemExit(1)
+if mode=="invite" and r["invitations"] is not (not r["paused"]):
+ raise SystemExit(1)
+if not (r["mailAvailable"] and r["siteKey"] and all(s[k] for k in ("identity","worker","mail"))):
  raise SystemExit(1)
 PY
  then
  trap - EXIT
- echo "PASS $version ($pin), invite only"
+ echo "PASS $version ($pin), mode=$expected"
  exit 0
  fi
  sleep 3

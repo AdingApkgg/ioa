@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
 const authPaths = new Set([
@@ -27,7 +27,23 @@ const authPaths = new Set([
   "GET /.well-known/oauth-authorization-server",
 ]);
 
+// 只发布网关实际开放的能力。上游插件的发现文档还包含内部端点。
+async function discovery(response: Response) {
+  if (!response.ok) return response;
+  const doc = await response.json();
+  for (const key of Object.keys(doc)) {
+    if (
+      /^(introspection_endpoint|end_session_endpoint|frontchannel_logout|backchannel_logout|registration_endpoint)(_|$)/.test(
+        key,
+      )
+    )
+      delete doc[key];
+  }
+  return Response.json(doc, { headers: { "Cache-Control": "no-store" } });
+}
+
 type Services = {
+  social?: (c: Context, provider: string) => Promise<Response>;
   authorize: (request: Request) => Promise<Response>;
   metadata: (request: Request) => Promise<Response>;
   confirmation: (request: Request) => Promise<Response>;
@@ -72,8 +88,18 @@ export function router(services: Services, origin: string) {
   app.get("/health/ready", async (c) =>
     (await services.healthy()) ? c.text("ok") : c.text("unavailable", 503),
   );
-  app.get("/.well-known/oauth-authorization-server/api/auth", (c) => services.metadata(c.req.raw));
+  app.get("/.well-known/oauth-authorization-server/api/auth", async (c) =>
+    discovery(await services.metadata(c.req.raw)),
+  );
   app.get("/api/v1/consent", (c) => services.confirmation(c.req.raw));
+  app.get("/api/auth/callback/:provider", async (c) => {
+    const name = c.req.param("provider");
+    if (!services.social || (name !== "github" && name !== "google"))
+      return c.json({ error: "not_found" }, 404);
+    if (!(await services.allow(c.req.header("X-Ioa-Peer") ?? "local", "social")))
+      return c.json({ error: "rate_limited" }, 429);
+    return services.social(c, name);
+  });
   app.all("/api/auth/*", async (c) => {
     const path = new URL(c.req.raw.url).pathname.slice("/api/auth".length);
     if (!authPaths.has(`${c.req.method} ${path}`)) return c.json({ error: "not_found" }, 404);
@@ -99,7 +125,8 @@ export function router(services: Services, origin: string) {
         return c.json({ error: "rate_limited" }, 429);
       }
     }
-    return services.authorize(c.req.raw);
+    const res = await services.authorize(c.req.raw);
+    return path.startsWith("/.well-known/") ? discovery(res) : res;
   });
   return app;
 }

@@ -29,6 +29,7 @@ const ok = async (p: Page, path: string, data: object) => {
   if (!res.ok()) throw new Error(`${path} HTTP ${res.status()} ${(await res.json()).error}`);
   return res.json();
 };
+const methods = new WeakMap<Page, { backupCodes: string[] }>();
 const login = async (name: string, password: string, mfa = true) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.setDefaultTimeout(10000);
@@ -41,7 +42,7 @@ const login = async (name: string, password: string, mfa = true) => {
     data: { email: `${name}@example.com`, password },
   });
   assert.equal(r.status(), 200);
-  if (mfa) await enroll(page, password);
+  if (mfa) methods.set(page, await enroll(page, password));
   return page;
 };
 const token = async (params: Record<string, string>, path = "/oauth2/token") => {
@@ -265,6 +266,53 @@ try {
     assert.equal(upstream.status(), 302);
     return upstream.headers().location ?? "";
   };
+  const social = async (p: Page, provider: string, password?: string) => {
+    const started = await ok(p, password ? "external/start" : "social/start", {
+      provider,
+      password,
+    });
+    const upstream = await p.request.get(started.url, { maxRedirects: 0 });
+    assert.equal(upstream.status(), 302);
+    const callback = upstream.headers().location ?? "";
+    assert(callback.startsWith(`${issuer}/callback/${provider}?`));
+    return callback;
+  };
+  for (const provider of ["github", "google"]) {
+    const anon = await browser.newPage();
+    const current = provider === "github" ? owner : user;
+    const password = required(current === owner ? "WEB_OWNER_PASSWORD" : "DEMO_PASSWORD");
+    const finish = async (p: Page, url: string) =>
+      (await p.request.get(url, { maxRedirects: 0 })).headers().location;
+    const session = async () => (await anon.request.get(`${issuer}/get-session`)).json();
+    assert.equal(await finish(anon, await social(anon, provider)), "/login#social-failed");
+    assert.equal(await session(), null);
+    const binding = await social(current, provider, password);
+    assert.equal(await finish(anon, binding), "/login#social-failed");
+    assert.equal(await finish(current, binding), "/security?link=ok");
+    const cb = await social(anon, provider);
+    assert.equal(await finish(anon, cb), current === owner ? "/mfa" : "/account");
+    if (current === owner) {
+      assert.equal(await session(), null);
+      const code = methods.get(owner)?.backupCodes[0];
+      const complete = await anon.request.post(`${issuer}/two-factor/verify-backup-code`, {
+        headers: { Origin: origin },
+        data: { code },
+      });
+      assert.equal(complete.status(), 200);
+    }
+    assert.equal(
+      (await session()).user.email,
+      current === owner ? "operator-b@example.com" : "traveler@example.com",
+    );
+    assert.equal(await finish(anon, cb), "/login#social-failed");
+    const list = (await get(current, "external")).rows;
+    assert.equal(list.length, 1);
+    await ok(current, "external/unlink", { id: list[0].id, password });
+    await anon.context().close();
+  }
+  console.log(
+    "PASS P10 GitHub and Google fixtures, explicit binding, no email merge, isolated callback, MFA and replay",
+  );
   const back = await external(owner, required("WEB_OWNER_PASSWORD"));
   const returned = async (p: Page, url: string) =>
     (await p.request.get(url, { maxRedirects: 0 })).headers().location;
@@ -410,7 +458,7 @@ try {
       .map((c) => `${c.name}=${c.value}`)
       .join("; ");
     const keys = await (await fetch(`${issuer}/jwks`)).json();
-    const child = Bun.spawn(["timeout", "-k", "20", "140", "bash", "scripts/recovery-test.sh"], {
+    const child = Bun.spawn(["timeout", "-k", "35", "310", "bash", "scripts/recovery-test.sh"], {
       stdin: "pipe",
       stdout: "inherit",
       stderr: "inherit",

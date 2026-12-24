@@ -64,7 +64,7 @@ exec 9>.p0/lock
 flock -n 9 || { echo 'P0 already running'; exit 1; }
 timeout 90 bun install --frozen-lockfile --ignore-scripts
 timeout 45 bun run lint
-timeout 60 bun run check
+timeout -k 10 110 bun run check
 timeout 35 bun run test:unit
 timeout 35 bun run test:server
 timeout 90 bun run build
@@ -75,7 +75,7 @@ export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
 export WEB_OWNER_PASSWORD="$(openssl rand -hex 24)"
 export REVIEW_PASSWORD="$(openssl rand -hex 16)"
 export DEMO_PASSWORD="$(openssl rand -hex 16)"
-compose(){ timeout 100 docker compose "$@"; }
+compose(){ timeout -k 10 150 docker compose "$@"; }
 finish(){
   rc=$?
   trap - EXIT
@@ -118,7 +118,7 @@ if [[ "${1:-p0}" == p3 || "${1:-p0}" == p4 ]]; then
     rsync -c examples/sdk-usage.ts "$sdk_test/usage.ts"
     timeout 50 bunx --bun tsc --ignoreConfig --strict --noEmit --skipLibCheck --types bun --target es2023 --module esnext --moduleResolution bundler "$sdk_test/usage.ts"
   fi
-  timeout 420 bun tests/p3.ts
+  timeout -k 45 670 bun tests/p3.ts
   if [[ "$1" == p4 ]]; then echo "P4 isolated recovery and diagnostics passed"; fi
   echo 'P3 isolated acceptance passed'
   exit 0

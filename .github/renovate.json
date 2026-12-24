@@ -1,0 +1,9 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "timezone": "Asia/Shanghai",
+  "schedule": ["before 6am on monday"],
+  "automerge": false,
+  "prConcurrentLimit": 3,
+  "minimumReleaseAge": "3 days"
+}

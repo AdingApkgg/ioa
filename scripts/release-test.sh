@@ -27,7 +27,7 @@ for name in PG_PASSWORD MIGRATE_PASSWORD API_PASSWORD WORKER_PASSWORD IOA_MAIL_K
   export "$name=$(openssl rand -hex 32)"
 done
 out="$PWD/.p2/$version"
-compose(){ timeout 90 docker compose -p "$COMPOSE_PROJECT_NAME" --env-file "$out/images.env" -f "$out/compose.production.yaml" -f "$PWD/deploy/compose.rehearsal.yaml" "$@"; }
+compose(){ timeout -k 10 160 docker compose -p "$COMPOSE_PROJECT_NAME" --env-file "$out/images.env" -f "$out/compose.production.yaml" -f "$PWD/deploy/compose.rehearsal.yaml" "$@"; }
 check_tags(){
   local dir="$1" service id
   for service in api web; do
@@ -156,6 +156,8 @@ for portrait in dawn tide pine orbit; do
   visit "$base/avatars/$portrait.svg" | grep -q '<svg '
 done
 echo 'PASS four packaged avatar SVGs served by Caddy'
+visit -I "$base/login" | tr -d '\r' | grep -iq "script-src https://ioa.saop.cc/assets/ https://ioa.saop.cc/cdn-cgi/ 'unsafe-inline' https://challenges.cloudflare.com;"
+echo 'PASS origin limits external script paths and permits Turnstile'
 visit "$base/icon.svg" | grep -q '<title>iOA</title>'
 visit "$base/developer/usage" | grep -q 'icon.svg'
 test "$(curl --max-time 6 -s -o /dev/null -w '%{http_code}' -H 'Host: ioa.saop.cc' "$base/api/v1/developer/usage")" = 401
@@ -184,3 +186,6 @@ if [[ ${1:-} == p4 ]]; then
   source scripts/rollback-test.sh
 fi
 source scripts/http-mail-test.sh
+if [[ ${1:-} == p4 ]];then
+  source scripts/mode-test.sh
+fi

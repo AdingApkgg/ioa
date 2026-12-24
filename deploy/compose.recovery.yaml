@@ -23,7 +23,14 @@ services:
       IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:?}
       IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
     volumes: ["../tests/recovery-probe.mjs:/probe.mjs:ro"]
-    command: ["sh", "-ec", "bun server.js </dev/null & exec bun /probe.mjs"]
+    command:
+      - sh
+      - -ec
+      - |
+        bun server.js </dev/null &
+        pid=$$!
+        trap 'kill "$$pid" 2>/dev/null || :; wait "$$pid" || :' EXIT
+        bun /probe.mjs
 networks:
   default:
     internal: true

@@ -20,6 +20,7 @@
     "test:e2e": "bun run tests/e2e.ts",
     "db:generate": "bunx --bun auth generate --config packages/auth/auth.ts --output packages/db/schema.ts --yes && bunx --bun drizzle-kit generate",
     "p0": "bash scripts/p0.sh",
+    "p10": "bash scripts/p4.sh p10",
     "p9": "bash scripts/p4.sh p9",
     "test:p9": "bash scripts/p0.sh p9",
     "p8": "bash scripts/p4.sh p8",
