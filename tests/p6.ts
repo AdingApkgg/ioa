@@ -277,7 +277,11 @@ export async function governanceTests(ctx: Context) {
   await documentation(ctx.user);
   await quota(ctx);
   await reports(ctx);
-  // P3 至 P6 的全部角色共用同一个回环来源。等待已消耗的窗口自然结束，不改配额或计数。
+  await waitForManagementWindow();
+}
+
+// 多个角色共用同一回环地址。批次之间等到窗口自然结束，保留真实限流和计数。
+export async function waitForManagementWindow() {
   const keys = (
     await compose(
       "exec",

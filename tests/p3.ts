@@ -516,7 +516,10 @@ try {
   console.log(
     "PASS MFA transfer cancel, accept, replay, old owner/credentials/hooks revoked, new owner reviewed",
   );
-  if (process.env.IOA_P8 === "1") await (await import("./p8")).publishing(owner, admin, user);
+  if (process.env.IOA_P8 === "1") {
+    await (await import("./p6")).waitForManagementWindow();
+    await (await import("./p8")).publishing(owner, admin, user);
+  }
   if (process.env.IOA_P9 === "1") {
     const duplicate = await create("machine", ["app:read"]);
     await (await import("./p9")).analytics(owner, user, machine.client, duplicate.client);
