@@ -1,0 +1,36 @@
+{
+  "files": {
+    "includes": [
+      "**",
+      "!!**/dist",
+      "!!**/build",
+      "!!**/.react-router",
+      "!!**/node_modules",
+      "!!**/.p0",
+      "!!**/.p1",
+      "!!**/.p2",
+      "!!**/.p3",
+      "!!**/.p4",
+      "!!**/.p5",
+      "!!**/.p6",
+      "!!**/.p7",
+      "!!**/.p8",
+      "!!**/.p9",
+      "!!packages/db/migrations",
+      "!!packages/db/schema.ts",
+      "!!packages/sdk/openapi.d.ts",
+      "!!**/*.css"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  }
+}

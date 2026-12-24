@@ -1,0 +1,24 @@
+{
+  "name": "@ioa/sdk",
+  "version": "0.2.0",
+  "description": "iOA 原生应用、设备授权、机器凭据与 Webhook 验签",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "dependencies": {
+    "jose": "^6.1.0"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "openapi.d.ts",
+    "openapi.json",
+    "README.md"
+  ]
+}

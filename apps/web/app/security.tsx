@@ -1,0 +1,818 @@
+import {
+  Activity,
+  ChevronDown,
+  FileDown,
+  Fingerprint,
+  History,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { Link, useRevalidator } from "react-router";
+import { alertText } from "../../../packages/auth/health";
+import { permissions, type StaffRole } from "../../../packages/auth/staff";
+import type { links } from "../../api/external";
+import type { operations, securityOverview } from "../../api/security";
+import { Button } from "./components/ui/button";
+import { Input } from "./components/ui/input";
+import { post } from "./lib/api";
+import { factor, registerKey } from "./lib/factors";
+
+export type Overview = Awaited<ReturnType<typeof securityOverview>>;
+export type Ops = Awaited<ReturnType<typeof operations>>;
+const date = (at: Date) => new Date(at).toLocaleString("zh-CN", { hour12: false });
+function Task({
+  title,
+  run,
+  children,
+  password = false,
+  refresh = true,
+}: {
+  title: string;
+  run: (values: Record<string, string>) => Promise<unknown>;
+  children?: ReactNode;
+  password?: boolean;
+  refresh?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const validator = useRevalidator();
+  return (
+    <form
+      className="task"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        const form = e.currentTarget;
+        setBusy(true);
+        setError("");
+        setDone(false);
+        try {
+          await run(Object.fromEntries(new FormData(form)) as Record<string, string>);
+          form.reset();
+          if (refresh) await validator.revalidate();
+          setDone(true);
+        } catch (e) {
+          setError(e instanceof DOMException ? "验证已取消。" : (e as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {children}
+      {password && (
+        <Input
+          aria-label="当前密码"
+          placeholder="当前密码"
+          autoComplete="current-password"
+          required
+          type="password"
+          name="password"
+        />
+      )}
+      <div className="actions">
+        <Button type="submit" size="sm" disabled={busy}>
+          {title}
+        </Button>
+        {done && <small role="status">已完成</small>}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+const actions: Record<string, string> = {
+  "/sign-in/email": "密码登录",
+  "/passkey/verify-authentication": "通行密钥登录",
+  "/two-factor/enable": "开始设置两步验证",
+  "/two-factor/disable": "关闭两步验证",
+  "/two-factor/verify-totp": "动态码验证",
+  "/two-factor/verify-backup-code": "使用恢复码",
+  "/two-factor/generate-backup-codes": "更新恢复码",
+  "/passkey/verify-registration": "添加通行密钥",
+  "/passkey/delete-passkey": "删除通行密钥",
+  "/oauth2/consent": "处理授权申请",
+  "app.archive": "归档应用",
+  "account.export": "导出个人资料",
+  "avatar.change": "更新头像",
+  "password.change": "修改密码",
+  "email.start": "申请换绑邮箱",
+  "email.confirm": "换绑邮箱验证失败",
+  "email.change": "更改登录邮箱",
+  "password.reset": "重设密码",
+  "identity.link": "绑定外部账号",
+  "identity.unlink": "解绑外部账号",
+  "device.approve": "允许设备访问",
+  "device.deny": "拒绝设备访问",
+  "account.closing": "申请注销",
+};
+function Credentials({ email }: { email: string }) {
+  const [pending, setPending] = useState<{ id: string; address: string } | null>(null);
+  return (
+    <section className="sheet" id="credentials">
+      <h2>
+        <KeyRound />
+        密码与邮箱
+      </h2>
+      <p>
+        请在登录后 10
+        分钟内操作。已开启两步验证的账号还需近期验证。修改成功后，所有设备都将退出，应用需要重新授权。
+      </p>
+      <details>
+        <summary>修改密码</summary>
+        <Task
+          refresh={false}
+          title="保存新密码并退出"
+          run={async (d) => {
+            if (d.newPassword !== d.repeat) throw new Error("两次输入的新密码不一致。");
+            await post("security/password", { password: d.password, newPassword: d.newPassword });
+            location.replace("/login#password-updated");
+          }}
+        >
+          <label htmlFor="change-current-password">
+            当前密码
+            <Input
+              id="change-current-password"
+              type="password"
+              name="password"
+              required
+              autoComplete="current-password"
+              maxLength={128}
+            />
+          </label>
+          <label htmlFor="change-replacement">
+            新密码
+            <Input
+              id="change-replacement"
+              type="password"
+              autoComplete="new-password"
+              name="newPassword"
+              required
+              minLength={12}
+              maxLength={128}
+              placeholder="12 至 128 个字符"
+            />
+          </label>
+          <label htmlFor="change-repeat">
+            再次输入新密码
+            <Input
+              id="change-repeat"
+              type="password"
+              autoComplete="new-password"
+              name="repeat"
+              required
+              minLength={12}
+              maxLength={128}
+            />
+          </label>
+        </Task>
+      </details>
+      <details>
+        <summary>换绑登录邮箱</summary>
+        {pending ? (
+          <>
+            <p role="status">
+              请在当前浏览器中输入发往两个邮箱的验证码。有效期 10 分钟，输错后需重新发送。
+            </p>
+            <Task
+              key="confirm"
+              refresh={false}
+              title="确认换绑并退出"
+              run={async (d) => {
+                await post("security/email-confirm", {
+                  id: pending.id,
+                  email: pending.address,
+                  oldCode: d.oldCode,
+                  newCode: d.newCode,
+                });
+                location.replace("/login#email-updated");
+              }}
+            >
+              <label htmlFor="change-original-code">
+                原邮箱验证码 · {email}
+                <Input
+                  id="change-original-code"
+                  name="oldCode"
+                  autoComplete="off"
+                  required
+                  inputMode="numeric"
+                  pattern="[0-9]{8}"
+                  placeholder="8 位验证码"
+                />
+              </label>
+              <label htmlFor="change-target-code">
+                新邮箱验证码 · {pending.address}
+                <Input
+                  id="change-target-code"
+                  name="newCode"
+                  autoComplete="off"
+                  required
+                  inputMode="numeric"
+                  pattern="[0-9]{8}"
+                  placeholder="8 位验证码"
+                />
+              </label>
+            </Task>
+            <button type="button" className="sub-link" onClick={() => setPending(null)}>
+              更换地址或重新发送
+            </button>
+          </>
+        ) : (
+          <>
+            <p>当前登录邮箱为 {email}。你需要能接收两个邮箱的邮件。换绑不会更改开发者联系邮箱。</p>
+            <Task
+              key="start"
+              refresh={false}
+              title="向两个邮箱发送验证码"
+              run={async (d) => {
+                const { id } = await post("security/email-start", d);
+                setPending({ id, address: d.email ?? "" });
+              }}
+            >
+              <label htmlFor="change-target-address">
+                新邮箱
+                <Input
+                  id="change-target-address"
+                  type="email"
+                  name="email"
+                  autoComplete="email"
+                  maxLength={254}
+                  required
+                  placeholder="name@example.com"
+                />
+              </label>
+              <label htmlFor="change-email-password">
+                当前密码
+                <Input
+                  id="change-email-password"
+                  type="password"
+                  name="password"
+                  required
+                  autoComplete="current-password"
+                  maxLength={128}
+                />
+              </label>
+            </Task>
+          </>
+        )}
+      </details>
+    </section>
+  );
+}
+
+export function Security({
+  info,
+  email,
+  external,
+}: {
+  info: Overview;
+  email: string;
+  external: Awaited<ReturnType<typeof links>>;
+}) {
+  const result = new URLSearchParams(location.search).get("link");
+  const [codes, setCodes] = useState<string[]>([]);
+  const [secret, setSecret] = useState("");
+  return (
+    <div className="columns">
+      <div>
+        <section className="sheet" id="mfa">
+          <div className="row">
+            <h2>
+              <ShieldCheck />
+              两步验证
+            </h2>
+            <span className="pill">
+              {info.enabled ? (info.confirmed ? "已验证" : "已开启") : "未开启"}
+            </span>
+          </div>
+          <p>
+            登录后使用身份验证器生成 6 位动态码。审核和领取应用密钥需要在最近 10 分钟内完成验证。
+          </p>
+          {!info.enabled && !secret && (
+            <Task
+              password
+              title="设置两步验证"
+              run={async (data) => {
+                const result = await factor("two-factor/enable", data);
+                setSecret(new URL(result.totpURI).searchParams.get("secret") ?? "");
+                setCodes(result.backupCodes);
+              }}
+            />
+          )}
+          {secret && !info.enabled && (
+            <div className="notice">
+              在身份验证器中手动添加账户 {email}，输入下方设置密钥。
+              <code data-secret="totp">{secret}</code>
+            </div>
+          )}
+          {(secret || info.enabled) && (
+            <Task
+              title="验证动态码"
+              run={async (data) => {
+                await factor("two-factor/verify-totp", data);
+                setSecret("");
+              }}
+            >
+              <Input
+                aria-label="动态码"
+                inputMode="numeric"
+                name="code"
+                required
+                placeholder="6 位动态码"
+                pattern="[0-9]{6}"
+                autoComplete="one-time-code"
+              />
+            </Task>
+          )}
+          {codes.length > 0 && (
+            <div className="notice">
+              请离线保存以下一次性恢复码。<code data-secret="backup">{codes.join(" ")}</code>
+              <button type="button" onClick={() => setCodes([])}>
+                已保存，隐藏恢复码
+              </button>
+            </div>
+          )}
+          {info.enabled && (
+            <details>
+              <summary>管理两步验证</summary>
+              <Task
+                password
+                title="重新生成恢复码"
+                run={async (d) =>
+                  setCodes((await factor("two-factor/generate-backup-codes", d)).backupCodes)
+                }
+              />
+              <Task
+                password
+                title="关闭两步验证"
+                run={async (d) => {
+                  await factor("two-factor/disable", d);
+                  setCodes([]);
+                }}
+              />
+            </details>
+          )}
+        </section>
+        <Credentials email={email} />
+        <section className="sheet">
+          <h2>
+            <Fingerprint />
+            通行密钥
+          </h2>
+          <p>可使用设备解锁或安全密钥登录。管理凭据前请确认密码。</p>
+          {info.keys.map((k) => (
+            <div key={k.id} className="entry">
+              <strong>{k.name || "通行密钥"}</strong>
+              <p>{k.lastUsed ? `上次使用 ${date(k.lastUsed)}` : "近 90 天无登录记录"}</p>
+              <details>
+                <summary>移除密钥</summary>
+                <Task
+                  title="确认移除"
+                  password
+                  run={(d) => factor("passkey/delete-passkey", { id: k.id, ...d })}
+                />
+              </details>
+            </div>
+          ))}
+          <Task
+            password
+            title="添加通行密钥"
+            run={(d) => registerKey(d.name ?? "", d.password ?? "")}
+          >
+            <Input
+              name="name"
+              maxLength={45}
+              aria-label="设备名称"
+              placeholder="设备名称"
+              required
+            />
+          </Task>
+          <Link to="/device" className="sub-link">
+            输入设备验证码 →
+          </Link>
+        </section>
+        <section className="sheet">
+          <h2>外部账号</h2>
+          <p>验证双方身份后建立关联。绑定不会合并资料，仍请使用 iOA 登录。</p>
+          {result === "failed" && <p role="alert">未能绑定，请检查账号归属或重新发起。</p>}
+          {!external.issuer && <p>暂未开放新的绑定。</p>}
+          {external.rows.map((row) => (
+            <details key={row.id}>
+              <summary>{row.issuer} · 已绑定</summary>
+              <Task
+                title="解绑外部账号"
+                password
+                run={(data) => post("external/unlink", { ...data, id: row.id })}
+              />
+            </details>
+          ))}
+          {external.issuer && !external.rows.some((row) => row.issuer === external.issuer) && (
+            <>
+              <p>{external.issuer}</p>
+              <Task
+                title="绑定外部账号"
+                password
+                run={async (data) => {
+                  const { url } = await post("external/start", data);
+                  location.assign(url);
+                }}
+              />
+            </>
+          )}
+        </section>
+      </div>
+      <div>
+        <section className="sheet">
+          <h2>
+            <History />
+            最近安全记录
+          </h2>
+          {info.activity.map((a, i) => (
+            <div key={String(a.at) + a.action + String(i)} className="row activity">
+              <span>{actions[a.action] ?? a.action}</span>
+              <small>{date(a.at)}</small>
+            </div>
+          ))}
+          {!info.activity.length && <p>暂无记录。</p>}
+        </section>
+        <section className="sheet">
+          <h2>
+            <FileDown />
+            资料与隐私
+          </h2>
+          <p>
+            导出资料、设备、授权和应用信息。已开启两步验证时，请先验证动态码。安全日志保留 90 天。
+          </p>
+          <Task
+            title="导出个人数据"
+            password
+            run={async (d) => {
+              const data = await post("security/export", d);
+              const a = document.createElement("a");
+              a.download = "ioa-export.json";
+              a.href = URL.createObjectURL(
+                new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+              );
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+            }}
+          />
+          <details>
+            <summary>注销账号</summary>
+            <p>
+              确认后立即冻结账号、退出所有设备并撤回授权。7
+              天内可联系管理员恢复。到期清理登录凭据和身份资料，保留必要的审计记录。有应用的账号须先处理归属。
+            </p>
+            <Task
+              password
+              title="确认注销"
+              run={async (d) => {
+                await post("security/close", d);
+                location.replace("/");
+              }}
+            >
+              <Input
+                required
+                name="confirm"
+                type="email"
+                aria-label="确认邮箱"
+                placeholder="输入当前邮箱以确认"
+              />
+            </Task>
+          </details>
+        </section>
+      </div>
+    </div>
+  );
+}
+const mailboxNames: Record<string, string> = {
+  qq: "QQ 邮箱",
+  "163": "163 邮箱",
+  gmail: "Gmail",
+  outlook: "Outlook",
+  other: "其他邮箱",
+};
+const providerNames: Record<string, string> = {
+  ahasend: "AhaSend",
+  brevo: "Brevo",
+  mailjet: "Mailjet",
+  mailtrap: "Mailtrap",
+  resend: "Resend",
+  smtp2go: "SMTP2GO",
+  smtp: "自定义",
+};
+type QualityRow = NonNullable<Ops["mailQuality"]>[number];
+
+function MailRoute({ row }: { row: QualityRow }) {
+  const http = row.transport === "http";
+  const score = row.score === null ? (http ? "样本不足" : "不评分") : `${row.score} 分`;
+  const details = [
+    ["尝试发送", row.attempts],
+    ["服务商受理", row.accepted],
+    ["对端接收", http ? row.delivered : "—"],
+    ["60 秒内接收", http ? row.fast : "—"],
+    ["注册邮件", row.signups],
+    ["完成注册验证", row.verified],
+    ["60 秒内验证", row.verifiedFast],
+    ["受理满 60 秒", row.mature],
+    ["硬退信", http ? row.bounced : "—"],
+    ["投诉", http ? row.complaints : "—"],
+    ["延迟", http ? row.deferred : "—"],
+    ["服务商拦截", http ? row.suppressed : "—"],
+    ["发送失败", row.failed],
+    ["结果不明", row.uncertain],
+    ["通道不可用", row.unavailable],
+  ] as const;
+  return (
+    <details className="mail-route">
+      <summary>
+        <span className="mail-provider">
+          <strong>{providerNames[row.provider] ?? row.provider}</strong>
+          <small>{row.transport.toUpperCase()}</small>
+          {row.coolingSeconds > 0 && (
+            <span className="pill rejected">该通道冷却 {row.coolingSeconds} 秒</span>
+          )}
+        </span>
+        <span>
+          <small>接收 / 受理</small>
+          {http ? row.delivered : "—"} / {row.accepted}
+        </span>
+        <span>
+          <small>接收耗时 P95</small>
+          {row.p95Seconds === null ? "—" : `${row.p95Seconds} 秒`}
+        </span>
+        <span>
+          <small>实测评分</small>
+          {score}
+        </span>
+        <ChevronDown aria-hidden="true" />
+      </summary>
+      <dl>
+        {details.map(([name, count]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{count}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
+function MailQuality({ rows }: { rows: QualityRow[] }) {
+  const total = (key: "attempts" | "accepted" | "delivered" | "verified") =>
+    rows.reduce((sum, row) => sum + row[key], 0);
+  const groups = new Map<string, QualityRow[]>();
+  for (const row of rows) {
+    const group = groups.get(row.group);
+    if (group) group.push(row);
+    else groups.set(row.group, [row]);
+  }
+  return (
+    <section className="entry mail-quality">
+      <h3>邮件投递质量</h3>
+      {!rows.length ? (
+        <p>近 24 小时暂无发信记录。</p>
+      ) : (
+        <>
+          <p>
+            近 24 小时尝试发送 <strong>{total("attempts")}</strong> 次，服务商受理{" "}
+            <strong>{total("accepted")}</strong> 封，收到对端接收回执{" "}
+            <strong>{total("delivered")}</strong> 封，完成注册验证{" "}
+            <strong>{total("verified")}</strong> 次。
+          </p>
+          <p>
+            对端接收只表示收件服务器已接收，无法确认是否进入收件箱。接收耗时从入队起算。 SMTP
+            无回执数据。HTTP 通道有 5 个有效样本后显示实测评分，不含额度和人工偏好。
+          </p>
+          {Array.from(groups, ([group, channels]) => (
+            <section key={group} className="mail-group">
+              <h4>{mailboxNames[group] ?? group}</h4>
+              {channels.map((row) => (
+                <MailRoute key={`${row.provider}-${row.transport}`} row={row} />
+              ))}
+            </section>
+          ))}
+        </>
+      )}
+    </section>
+  );
+}
+
+export function Operations({ data, role }: { data: Ops; role: StaffRole }) {
+  const can = permissions(role);
+  const refresh = useRevalidator();
+  const [query, setQuery] = useState("");
+  const h = data.health;
+  const recent = data.recent.filter((r) =>
+    [r.requestId, r.action, r.target, r.actor].some((s) => s?.includes(query.trim())),
+  );
+  const history = data.history.filter((r) =>
+    [r.target, r.action, r.userId].some((s) => s.includes(query.trim())),
+  );
+  return (
+    <section className="sheet">
+      <div className="row">
+        <h2>
+          <Activity />
+          {can.service ? "运行概况" : "事件查询"}
+        </h2>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={refresh.state === "loading"}
+          onClick={() => refresh.revalidate()}
+        >
+          <RefreshCw />
+          刷新
+        </Button>
+      </div>
+      {can.service && h && (
+        <>
+          <div className="row">
+            <span className={`pill ${h.alerts.length ? "rejected" : "active"}`}>
+              {h.alerts.length ? `${h.alerts.length} 项告警` : "服务正常"}
+            </span>
+            <small>采样于 {date(new Date(h.at))}</small>
+          </div>
+          <div className="service-cards">
+            <div>
+              <small>Worker 心跳</small>
+              <strong>{h.workerSeconds === null ? "未上报" : `${h.workerSeconds} 秒前`}</strong>
+            </div>
+            <div>
+              <small>Valkey 内存</small>
+              <strong>{h.memoryPercent === null ? "未知" : `${h.memoryPercent}%`}</strong>
+            </div>
+            <div>
+              <small>异常邮件</small>
+              <strong>{h.mail}</strong>
+            </div>
+            <div>
+              <small>异常 Webhook</small>
+              <strong>{h.webhook}</strong>
+            </div>
+          </div>
+          {h.alerts.length > 0 && (
+            <ul className="notice" role="alert">
+              {h.alerts.map((a) => (
+                <li key={a}>{alertText[a]}</li>
+              ))}
+            </ul>
+          )}
+          <p>邮件队列 · {data.queue.map((q) => `${q.state} ${q.total}`).join(" / ") || "空"}</p>
+          {data.failures.map((j) => (
+            <Task
+              key={j.id}
+              title={`重试 ${j.kind}`}
+              run={() => post("admin/moderate", { id: j.id, action: "retry", reason: "人工重试" })}
+            />
+          ))}
+          <MailQuality rows={data.mailQuality ?? []} />
+          {data.capacity?.length > 0 && (
+            <details>
+              <summary>通道预算与切换</summary>
+              <p>
+                仅统计 iOA 的发送尝试，按最近 24 小时和 31
+                天滚动估算。其他项目共用的额度请在服务商后台核实。
+              </p>
+              {data.capacity.map((r) => (
+                <article className="info-section" key={r.name}>
+                  <strong>{providerNames[r.name] ?? r.name}</strong>
+                  <p>
+                    日剩余 {r.day ?? "—"} · 月剩余 {r.month ?? "—"} · 24 小时切入 {r.switched} 次 ·
+                    冷却 {r.cooling} 秒
+                  </p>
+                </article>
+              ))}
+            </details>
+          )}
+          {data.policy && (
+            <details>
+              <summary>注册与发信设置</summary>
+              <p>
+                部署模式为{data.openAllowed ? "公开" : "仅限邀请"}。
+                {data.paused ? "注册邮件已触发临时冷却。" : ""}暂停注册不影响登录和密码找回。
+              </p>
+              <Task
+                title={data.policy.paused ? "恢复原注册模式" : "暂停注册"}
+                run={() => post("admin/policy", { ...data.policy, paused: !data.policy?.paused })}
+              />
+              <Task
+                key={data.policy.version}
+                title="保存策略"
+                run={(d) =>
+                  post("admin/policy", {
+                    ...data.policy,
+                    hourly: Number(d.hourly),
+                    daily: Number(d.daily),
+                    footer: d.footer,
+                  })
+                }
+              >
+                <label htmlFor="launch-hourly">
+                  每小时注册邮件上限
+                  <Input
+                    id="launch-hourly"
+                    type="number"
+                    name="hourly"
+                    min={1}
+                    max={200}
+                    required
+                    defaultValue={data.policy.hourly}
+                  />
+                </label>
+                <label htmlFor="launch-daily">
+                  每日注册邮件上限
+                  <Input
+                    id="launch-daily"
+                    type="number"
+                    name="daily"
+                    min={1}
+                    max={500}
+                    required
+                    defaultValue={data.policy.daily}
+                  />
+                </label>
+                <label htmlFor="launch-footer">
+                  邮件页脚
+                  <Input
+                    id="launch-footer"
+                    name="footer"
+                    maxLength={64}
+                    defaultValue={data.policy.footer}
+                    placeholder="iOA 账号安全中心"
+                  />
+                </label>
+              </Task>
+            </details>
+          )}
+        </>
+      )}
+      {can.moderate && (
+        <details>
+          <summary>账号处置</summary>
+          <Task title="提交处置" run={(d) => post("admin/moderate", d)}>
+            <Input
+              required
+              type="email"
+              name="email"
+              aria-label="目标邮箱"
+              placeholder="目标账号邮箱"
+            />
+            <select name="action" aria-label="操作类型">
+              <option value="ban">封禁</option>
+              <option value="unban">解封</option>
+              <option value="restore">恢复注销申请</option>
+            </select>
+            <Input required name="reason" aria-label="处置原因" placeholder="处置原因" />
+          </Task>
+        </details>
+      )}
+      {can.audit && (
+        <details open={role === "auditor"}>
+          <summary>安全事件与管理记录</summary>
+          <label htmlFor="audit-query">
+            按请求 ID、动作或对象查找
+            <Input
+              id="audit-query"
+              placeholder="输入完整 ID 或片段"
+              autoComplete="off"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+          <small>
+            近期 60 条安全事件和 30 条管理记录 · 匹配 {recent.length + history.length} 条
+          </small>
+          {recent.map((r) => (
+            <div className="row activity" key={r.id}>
+              <span>
+                {actions[r.action] ?? r.action} · {r.result}
+              </span>
+              <code>{r.requestId}</code>
+              <small>
+                操作者 {r.actor ?? "系统"} · 对象 {r.target ?? "无"}
+              </small>
+              <small>{date(r.createdAt)}</small>
+            </div>
+          ))}
+          {history.map((r) => (
+            <div className="row activity" key={r.id}>
+              <span>
+                {r.action} · {r.reason ?? "无附注"}
+              </span>
+              <small>
+                {r.action.startsWith("staff.") ? "离线变更" : `操作者 ${r.userId}`} · 对象{" "}
+                {r.target}
+              </small>
+              <small>{date(r.createdAt)}</small>
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}

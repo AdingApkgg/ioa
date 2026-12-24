@@ -1,0 +1,365 @@
+import type { RedisClient } from "bun";
+import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { auth, db, operator, staffRole } from "../../packages/auth/auth";
+import { email, field, hash, Problem } from "../../packages/auth/review";
+import { allowedAdmin, permissions, type StaffRole } from "../../packages/auth/staff";
+import { record, revokeIdentity } from "../../packages/db/identity";
+import { notify } from "../../packages/db/mail";
+import { apps, audit, events, holds, outbox } from "../../packages/db/platform";
+import { passkey, session, user } from "../../packages/db/schema";
+import { changeCredentials } from "./credentials";
+import { links } from "./external";
+import { myReports } from "./governance";
+import { serviceHealth } from "./health";
+import { challenge, policy, temporaryPause } from "./launch";
+import { budgets, quality } from "./mail-quality";
+import { snapshot } from "./management";
+import { teamOverview } from "./team";
+
+type Current = typeof auth.$Infer.Session;
+type Input = Record<string, unknown>;
+const deny = () => Response.json({ error: "forbidden" }, { status: 403 });
+const mfaKey = (s: Current) => `ioa:mfa:${hash(s.session.id)}`;
+export async function strong(cache: RedisClient, s: Current) {
+  return !!s.user.twoFactorEnabled && !!(await cache.send("GET", [mfaKey(s)]));
+}
+export async function adminGate(
+  cache: RedisClient,
+  s: Current,
+  method: string,
+  action: string,
+  operation?: unknown,
+) {
+  const role = await staffRole(s.user.id);
+  if (!role || !allowedAdmin(role, method, action, operation)) throw new Problem("forbidden", 403);
+  if (!(await strong(cache, s))) throw new Problem("mfa_required", 403);
+  return role;
+}
+export async function passwordCheck(headers: Headers, password: unknown) {
+  if (typeof password !== "string" || !password || password.length > 128)
+    throw new Problem("invalid_password");
+  const result = await auth.api.verifyPassword({ headers, body: { password } }).catch(() => null);
+  if (!result?.status) throw new Problem("reauth_required", 403);
+}
+async function resultSession(res: Response, req: Request) {
+  const cookies = res.headers
+    .getSetCookie()
+    .map((s) => s.split(";")[0] ?? "")
+    .filter((s) => !s.endsWith("="));
+  const cookie = cookies.find((c) => c.includes(".session_token="));
+  return auth.api.getSession({ headers: cookie ? new Headers({ cookie }) : req.headers });
+}
+export function secureAuth(
+  cache: RedisClient,
+  handler: (req: Request) => Promise<Response>,
+  allow: (key: string, path: string) => Promise<boolean>,
+) {
+  return async (req: Request) => {
+    const url = new URL(req.url);
+    const path = url.pathname.slice("/api/auth".length);
+    const intent = path.startsWith("/passkey/") || path.startsWith("/two-factor/");
+    const login = path === "/sign-in/email";
+    const consent = path === "/oauth2/consent";
+    if (!intent && !login && !consent) return handler(req);
+    const input =
+      req.method === "POST"
+        ? await req
+            .clone()
+            .json()
+            .catch(() => null)
+        : {};
+    if (
+      !input ||
+      typeof input !== "object" ||
+      (intent &&
+        (input.oauth_query || input.trustDevice || input.createSession || input.disableSession))
+    )
+      return deny();
+    if (
+      login &&
+      typeof input.email === "string" &&
+      !(await allow(hash(input.email.trim().toLowerCase()), "identity"))
+    )
+      return Response.json({ error: "rate_limited" }, { status: 429 });
+    if (login) {
+      try {
+        await challenge(req.headers.get("X-IOA-Challenge"), "login");
+      } catch (e) {
+        if (e instanceof Problem) return Response.json({ error: e.message }, { status: e.status });
+        throw e;
+      }
+    }
+    const verify = path === "/two-factor/verify-totp" || path === "/two-factor/verify-backup-code";
+    const passLogin = path === "/passkey/verify-authentication";
+    const previous = intent || consent ? await auth.api.getSession({ headers: req.headers }) : null;
+    if (intent && !verify && !passLogin && path !== "/passkey/generate-authenticate-options") {
+      if (!previous || Date.now() - previous.session.createdAt.getTime() > 600000) return deny();
+      if (previous.user.twoFactorEnabled && !(await strong(cache, previous))) return deny();
+      if (path === "/two-factor/enable" && previous.user.twoFactorEnabled) return deny();
+      if (path === "/two-factor/disable" && (await operator(previous.user.id))) return deny();
+      if (path === "/passkey/verify-registration" || path === "/passkey/delete-passkey") {
+        try {
+          await passwordCheck(req.headers, input.password);
+        } catch {
+          return deny();
+        }
+      }
+    }
+    const requestId = req.headers.get("x-request-id") ?? crypto.randomUUID();
+    const res = await handler(req);
+    if (!res.ok) {
+      await record(db, path, previous?.user.id, undefined, "denied", requestId);
+      return res;
+    }
+    if (req.method !== "POST") return res;
+    if (login && (await res.clone().json()).twoFactorRedirect) return res;
+    const current = await resultSession(res, req);
+    if (!current) return res;
+    const uid = current.user.id;
+    if (verify) {
+      await cache.send("SET", [mfaKey(current), "1", "EX", "600"]);
+      if (previous && !previous.user.twoFactorEnabled)
+        await db
+          .delete(session)
+          .where(and(eq(session.userId, uid), ne(session.id, current.session.id)));
+    }
+    let message = "";
+    if (login || passLogin || verify) {
+      const device = hash(
+        `${uid}|${req.headers.get("user-agent") ?? ""}|${req.headers.get("X-Ioa-Peer") ?? ""}`,
+      );
+      if (await cache.send("SET", [`ioa:device:${device}`, "1", "EX", "2592000", "NX"]))
+        message = "新设备登录";
+    }
+    if (intent && !passLogin && (!verify || previous)) message = "账号安全设置已验证或更新";
+    if (path === "/two-factor/verify-backup-code") message = "使用了恢复码，请检查两步验证设置";
+    if (consent && input.accept && typeof input.oauth_query === "string") {
+      const params = new URLSearchParams(input.oauth_query);
+      if ((input.scope ?? params.get("scope") ?? "").split(" ").includes("offline_access")) {
+        const key = `ioa:offline:${hash(`${uid}|${params.get("client_id")}`)}`;
+        if (await cache.send("SET", [key, "1", "EX", "3600", "NX"]))
+          message = "应用获得了离线刷新权限";
+      }
+    }
+    const target =
+      passLogin && typeof input.response?.id === "string" ? hash(input.response.id) : undefined;
+    await db.transaction(async (tx) => {
+      await record(tx, path, uid, target, "ok", requestId);
+      if (message) await notify(tx, current.user.email, message);
+    });
+    return res;
+  };
+}
+
+export async function securityOverview(cache: RedisClient, current: Current) {
+  const uid = current.user.id;
+  const keys = await db
+    .select({
+      id: passkey.id,
+      name: passkey.name,
+      credential: passkey.credentialID,
+      createdAt: passkey.createdAt,
+    })
+    .from(passkey)
+    .where(eq(passkey.userId, uid));
+  const lastUses = keys.length
+    ? await db
+        .select({
+          target: audit.target,
+          at: sql<Date>`max(${audit.createdAt})`,
+        })
+        .from(audit)
+        .where(
+          and(
+            eq(audit.actor, uid),
+            eq(audit.action, "/passkey/verify-authentication"),
+            eq(audit.result, "ok"),
+          ),
+        )
+        .groupBy(audit.target)
+    : [];
+  const activity = await db
+    .select({ action: audit.action, at: audit.createdAt, target: audit.target })
+    .from(audit)
+    .where(eq(audit.actor, uid))
+    .orderBy(desc(audit.createdAt))
+    .limit(50);
+  return {
+    enabled: !!current.user.twoFactorEnabled,
+    confirmed: await strong(cache, current),
+    keys: keys.map((k) => ({
+      id: k.id,
+      name: k.name,
+      createdAt: k.createdAt,
+      lastUsed: lastUses.find((a) => a.target === hash(k.credential))?.at,
+    })),
+    activity: activity.slice(0, 10).map(({ action, at }) => ({ action, at })),
+  };
+}
+export async function privateAction(
+  cache: RedisClient,
+  s: Current,
+  headers: Headers,
+  action: string,
+  data: Input,
+) {
+  if (["password", "email-start", "email-confirm"].includes(action)) {
+    if (s.user.twoFactorEnabled && !(await strong(cache, s)))
+      throw new Problem("mfa_required", 403);
+    return changeCredentials(cache, s, action, data, headers.get("x-request-id") ?? undefined);
+  }
+  if (action !== "export" && action !== "close") throw new Problem("not_found", 404);
+  await passwordCheck(headers, data.password);
+  if (s.user.twoFactorEnabled && !(await strong(cache, s))) throw new Problem("mfa_required", 403);
+  const uid = s.user.id;
+  if (action === "export") {
+    const info = await snapshot(s);
+    const security = await securityOverview(cache, s);
+    await db.transaction(async (tx) => {
+      await record(tx, "account.export", uid);
+      await notify(tx, s.user.email, "已导出个人资料");
+    });
+    return {
+      user: { id: uid, ...info.me },
+      grants: info.grants,
+      reports: await myReports(uid),
+      devices: info.devices.map((d) => ({ agent: d.agent, current: d.current })),
+      external: (await links(s)).rows,
+      collaborations: (await teamOverview(s)).shared,
+      profile: info.profiles,
+      applications: info.applications,
+      versions: info.versions,
+      security,
+    };
+  }
+  if (data.confirm !== s.user.email || (await operator(uid)))
+    throw new Problem("closure_denied", 403);
+  return db.transaction(async (tx) => {
+    await tx.select().from(user).where(eq(user.id, uid)).for("update");
+    const [owned] = await tx
+      .select()
+      .from(apps)
+      .where(and(eq(apps.userId, uid), isNull(apps.archivedAt)))
+      .limit(1);
+    if (owned) throw new Problem("owned_apps", 409);
+    const eraseAt = new Date(Date.now() + 7 * 86400000);
+    await tx
+      .insert(holds)
+      .values({ userId: uid, kind: "closing", reason: "本人申请注销", eraseAt });
+    await revokeIdentity(tx, uid);
+    await record(tx, "account.closing", uid);
+    await notify(tx, s.user.email, "已冻结账号。七天后将清理身份资料，期间可联系管理员申请恢复。");
+    return { eraseAt };
+  });
+}
+export async function operations(role: StaffRole, cache: RedisClient) {
+  const can = permissions(role);
+  const recent = can.audit
+    ? await db
+        .select({
+          id: audit.id,
+          actor: audit.actor,
+          target: audit.target,
+          action: audit.action,
+          result: audit.result,
+          requestId: audit.requestId,
+          createdAt: audit.createdAt,
+        })
+        .from(audit)
+        .orderBy(desc(audit.createdAt))
+        .limit(60)
+    : [];
+  const history = can.audit
+    ? await db.select().from(events).orderBy(desc(events.createdAt)).limit(30)
+    : [];
+  if (!can.service)
+    return {
+      recent,
+      history,
+      queue: [],
+      failures: [],
+      health: null,
+      mailQuality: [],
+      capacity: [],
+      policy: null,
+      paused: false,
+      openAllowed: false,
+    };
+  const queue = await db
+    .select({ state: outbox.state, total: sql<number>`count(*)::int` })
+    .from(outbox)
+    .groupBy(outbox.state);
+  const failures = await db
+    .select({ id: outbox.id, kind: outbox.kind })
+    .from(outbox)
+    .where(and(eq(outbox.state, "failed"), gt(outbox.expires, new Date())))
+    .limit(20);
+  return {
+    recent,
+    history,
+    queue,
+    failures,
+    health: await serviceHealth(cache),
+    mailQuality: await quality(db),
+    capacity: await budgets(db),
+    policy: can.moderate ? await policy() : null,
+    paused: await temporaryPause(cache),
+    openAllowed: process.env.IOA_REGISTRATION === "public",
+  };
+}
+export async function moderate(s: Current, data: Input, requestId?: string) {
+  const reason = field(data.reason, 150);
+  const action = field(data.action);
+  return db.transaction(async (tx) => {
+    if (action === "retry") {
+      const [job] = await tx
+        .update(outbox)
+        .set({ state: "pending", attempts: 0, due: new Date() })
+        .where(
+          and(
+            eq(outbox.id, field(data.id)),
+            eq(outbox.state, "failed"),
+            gt(outbox.expires, new Date()),
+          ),
+        )
+        .returning({ id: outbox.id });
+      if (!job) throw new Problem("stale_request", 409);
+      await record(tx, "mail.retry", s.user.id, job.id, "ok", requestId);
+      await tx
+        .insert(events)
+        .values({ userId: s.user.id, target: job.id, action: "mail.retry", reason });
+      return { ok: true };
+    }
+    const [target] = await tx
+      .select()
+      .from(user)
+      .where(eq(user.email, email(data.email)))
+      .for("update");
+    if (!target || (await operator(target.id))) throw new Problem("forbidden", 403);
+    const uid = target.id;
+    if (action === "ban") {
+      await tx.insert(holds).values({ userId: uid, kind: "banned", reason });
+      await revokeIdentity(tx, uid);
+    } else if (action === "unban" || action === "restore") {
+      const [old] = await tx
+        .delete(holds)
+        .where(
+          and(
+            eq(holds.userId, uid),
+            eq(holds.kind, action === "restore" ? "closing" : "banned"),
+            action === "restore" ? gt(holds.eraseAt, new Date()) : undefined,
+          ),
+        )
+        .returning();
+      if (!old) throw new Problem("stale_request", 409);
+    } else throw new Problem("invalid_input");
+    await tx.insert(events).values({ userId: s.user.id, target: uid, action, reason });
+    await record(tx, action, s.user.id, uid, "ok", requestId);
+    await notify(
+      tx,
+      target.email,
+      action === "ban" ? "账号已暂停使用" : "账号使用已恢复，请重新登录",
+    );
+    return { ok: true };
+  });
+}

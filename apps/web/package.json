@@ -1,0 +1,28 @@
+{
+  "name": "@ioa/web",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "bunx --bun react-router build",
+    "typegen": "bunx --bun react-router typegen"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.3.1",
+    "lucide-react": "^1.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-router": "^8.0.0"
+  },
+  "devDependencies": {
+    "@react-router/dev": "^8.0.0",
+    "@react-router/node": "^8.0.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "tailwindcss": "^4.1.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "vite": "^8.0.0"
+  }
+}

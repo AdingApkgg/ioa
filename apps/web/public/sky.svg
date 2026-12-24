@@ -1,0 +1,18 @@
+<svg viewBox="0 0 480 640" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
+ <title>星轨与山峦</title>
+ <defs>
+  <linearGradient id="sky" x2=".15" y2="1"><stop stop-color="#182869"/><stop offset=".52" stop-color="#4d67d3"/><stop offset=".83" stop-color="#acaff4"/><stop offset="1" stop-color="#fce0c3"/></linearGradient>
+  <radialGradient id="planet" cx=".28" cy=".1" r=".92"><stop stop-color="#fff5dc"/><stop offset=".38" stop-color="#ffd1c4"/><stop offset=".74" stop-color="#cd93d3"/><stop offset="1" stop-color="#6a6dce"/></radialGradient>
+  <linearGradient id="ridge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#657fe1"/><stop offset="1" stop-color="#243a89"/></linearGradient>
+  <pattern id="stars" width="173" height="177" patternUnits="userSpaceOnUse"><g fill="white" opacity=".6"><circle cx="30" cy="86" r="1.2"/><circle cx="74" cy="109" r=".8"/><circle cx="155" cy="49" r=".7"/><circle cx="125" cy="160" r="1"/><circle cx="9" cy="12" r=".8"/></g></pattern>
+ </defs>
+ <path fill="url(#sky)" d="M0 0H480V640H0z"/><path fill="url(#stars)" d="M0 0H480V610H0z"/>
+ <g fill="none" stroke="#e5e9ff"><circle cx="342" cy="454" r="279" opacity=".14"/><circle cx="342" cy="454" r="194" opacity=".27"/><ellipse cx="342" cy="454" rx="342" ry="68" transform="rotate(-23 342 454)" opacity=".7"/></g>
+ <circle cx="342" cy="454" r="107" fill="url(#planet)"/>
+ <path d="M27 588A342 68 -23 0 0 657 320" fill="none" stroke="#fffde4" stroke-width="2"/>
+ <g fill="#fff9db"><circle cx="148" cy="454" r="5"/><circle cx="371" cy="177" r="4"/><path d="m117 375 2 10 9 2-9 2-2 10-2-10-9-2 9-2z"/></g>
+ <path d="M0 523Q80 476 179 534T480 494V640H0" fill="#8897ee"/>
+ <path d="M0 543Q105 499 219 565T480 543V640H0" fill="url(#ridge)"/>
+ <path d="M0 610Q135 632 291 573T480 562V640H0" fill="#283b88"/>
+ <path d="M0 579Q63 570 193 621T480 606V640H0" fill="#192965"/>
+</svg>

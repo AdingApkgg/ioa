@@ -1,0 +1,48 @@
+# 此覆盖文件不得在 Arch 上使用。实际 SMTP 配置和宿主持久化目录均不参与演练。
+services:
+  postgres:
+    volumes: !override
+      - type: tmpfs
+        target: /var/lib/postgresql
+        tmpfs: { size: 536870912 }
+      - ./init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+  smtp-fixture:
+    image: ${IOA_API_IMAGE:?}
+    pull_policy: never
+    command: ["bun", "/test.ts"]
+    environment: { IOA_SMTP_FIXTURE: isolated }
+    volumes:
+      - ${TEST_CERT_DIR:?}:/cert:ro
+      - ${TEST_SCRIPT:?}:/test.ts:ro
+    mem_limit: 96m
+    networks:
+      delivery:
+        # 只在无公网出口的测试网解析到本地收件器。
+        aliases: [smtp-relay.brevo.com, in-v3.mailjet.com, smtp.resend.com, mail.smtp2go.com]
+  https-fixture:
+    image: ${IOA_API_IMAGE:?}
+    pull_policy: never
+    command: ["bun", "/test.ts"]
+    environment: { IOA_HTTPS_FIXTURE: isolated }
+    volumes:
+      - ${TEST_CERT_DIR:?}:/cert:ro
+      - ${TEST_HTTPS_SCRIPT:?}:/test.ts:ro
+    mem_limit: 96m
+    networks:
+      delivery:
+        aliases:
+          [
+            api.brevo.com,
+            api.mailjet.com,
+            api.resend.com,
+            api.smtp2go.com,
+            send.api.mailtrap.io,
+            api.ahasend.com,
+          ]
+  worker:
+    environment:
+      NODE_EXTRA_CA_CERTS: /test.crt
+    volumes:
+      - ${TEST_CERT_DIR:?}/test.crt:/test.crt:ro
+networks:
+  delivery: { internal: true }

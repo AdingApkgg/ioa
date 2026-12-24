@@ -1,0 +1,24 @@
+-- 迁移后在 ioa 库执行。运行时不授予迁移或平台管理员写入权限。
+BEGIN;
+GRANT USAGE ON SCHEMA public TO ioa_api,ioa_worker;
+GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO ioa_api;
+REVOKE INSERT,UPDATE,DELETE ON ioa_operator,ioa_staff_role,ioa_service_pulse FROM ioa_api;
+GRANT SELECT,INSERT,UPDATE ON ioa_service_pulse TO ioa_worker;
+REVOKE UPDATE,DELETE ON ioa_event,ioa_audit FROM ioa_api;
+REVOKE DELETE ON ioa_report FROM ioa_api;
+GRANT SELECT,UPDATE ON ioa_outbox,ioa_hold,"user" TO ioa_worker;
+GRANT DELETE ON ioa_outbox TO ioa_worker;
+REVOKE INSERT,UPDATE,DELETE ON ioa_mail_attempt FROM ioa_api;
+GRANT SELECT,INSERT,UPDATE,DELETE ON ioa_mail_attempt TO ioa_worker;
+REVOKE DELETE ON ioa_mail_feedback FROM ioa_api;
+REVOKE UPDATE,DELETE ON ioa_mail_suppression FROM ioa_api;
+GRANT SELECT,DELETE ON ioa_mail_feedback TO ioa_worker;
+GRANT SELECT,INSERT ON ioa_mail_suppression TO ioa_worker;
+GRANT SELECT,DELETE ON ioa_challenge,passkey,two_factor,session,account,ioa_tester,ioa_developer TO ioa_worker;
+GRANT SELECT,INSERT,DELETE ON ioa_audit TO ioa_worker;
+GRANT SELECT,DELETE ON device_code,ioa_external_link,ioa_transfer,ioa_collaborator TO ioa_worker;
+GRANT SELECT,UPDATE,DELETE ON ioa_delivery TO ioa_worker;
+GRANT SELECT ON ioa_subscription TO ioa_worker;
+GRANT SELECT ON ioa_launch_policy TO ioa_worker;
+REVOKE DELETE ON ioa_launch_policy FROM ioa_api;
+COMMIT;

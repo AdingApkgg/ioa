@@ -1,0 +1,30 @@
+# 只在一次性 P3 栈中启用。peer 模拟外部 OIDC 站点和 Webhook 收件端。
+services:
+  peer:
+    image: ${COMPOSE_PROJECT_NAME:?}-api
+    pull_policy: never
+    command: ["bun", "peer.js"]
+    ports: ["127.0.0.1:${IOA_PEER_PORT:?}:3100"]
+    environment:
+      IOA_ORIGIN: ${IOA_ORIGIN:?}
+      IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:?}
+      IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
+      IOA_P3_PEER: "1"
+    mem_limit: 128m
+    healthcheck:
+      test:
+        ["CMD", "bun", "-e", "if(!(await fetch('http://127.0.0.1:3100/jwks')).ok)process.exit(1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  api:
+    environment:
+      IOA_P3_PEER: "1"
+      IOA_LINK_CLIENT_ID: ioa
+      IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:?}
+      IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
+      IOA_WEBHOOK_KEY: ${IOA_WEBHOOK_KEY:?}
+  worker:
+    environment:
+      IOA_P3_PEER: "1"
+      IOA_WEBHOOK_KEY: ${IOA_WEBHOOK_KEY:?}

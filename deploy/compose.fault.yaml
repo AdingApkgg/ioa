@@ -1,0 +1,10 @@
+# 仅用于回环验收，模拟 SMTP 端口拒绝连接。
+services:
+  worker:
+    environment:
+      IOA_MAIL_MODE: smtp
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "9"
+      SMTP_USER: test
+      SMTP_PASSWORD: test
+      SMTP_FROM: noreply@example.com

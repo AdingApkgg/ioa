@@ -1,0 +1,32 @@
+# 独立的恢复栈。无宿主端口、共享网络、持久卷、外发进程。
+services:
+  postgres:
+    extends: { file: compose.p0.yaml, service: postgres }
+  valkey:
+    extends: { file: compose.p0.yaml, service: valkey }
+  probe:
+    image: ${IOA_TEST_IMAGE:?}
+    pull_policy: never
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    mem_limit: 512m
+    environment:
+      IOA_ORIGIN: ${IOA_ORIGIN:?}
+      DEMO_ORIGIN: ${DEMO_ORIGIN:?}
+      VALKEY_URL: redis://valkey:6379
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?}
+      BETTER_AUTH_TELEMETRY: "0"
+      IOA_MAIL_KEY: ${IOA_MAIL_KEY:?}
+      IOA_WEBHOOK_KEY: ${IOA_WEBHOOK_KEY:?}
+      IOA_P3_PEER: "1"
+      IOA_LINK_CLIENT_ID: ioa
+      IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:?}
+      IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
+    volumes: ["../tests/recovery-probe.mjs:/probe.mjs:ro"]
+    command: ["sh", "-ec", "bun server.js </dev/null & exec bun /probe.mjs"]
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${IOA_RECOVERY_SUBNET:-10.252.87.0/28}

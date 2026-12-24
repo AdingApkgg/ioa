@@ -1,0 +1,479 @@
+import { strict as assert } from "node:assert";
+import { chromium, type Page } from "playwright";
+import { demo, origin, required, resource } from "../packages/config";
+
+const { createClient, verifyEvent }: typeof import("../packages/sdk/index") = await import(
+  required("IOA_SDK_ENTRY")
+);
+
+import { community } from "./astrodx";
+import { enroll } from "./helpers";
+import { diagnostics } from "./p4";
+import { platformTests, webRotation } from "./p5";
+
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  args: ["--no-proxy-server"],
+});
+const issuer = `${origin}/api/auth`;
+const post = (p: Page, path: string, data: object) =>
+  p.request.post(`${origin}/api/v1/${path}`, { headers: { Origin: origin }, data });
+const get = async (p: Page, path: string) => {
+  const r = await p.request.get(`${origin}/api/v1/${path}`);
+  assert.equal(r.status(), 200, path);
+  return r.json();
+};
+const ok = async (p: Page, path: string, data: object) => {
+  const res = await post(p, path, data);
+  if (!res.ok()) throw new Error(`${path} HTTP ${res.status()} ${(await res.json()).error}`);
+  return res.json();
+};
+const login = async (name: string, password: string, mfa = true) => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  page.setDefaultTimeout(10000);
+  page.on("response", (r) => {
+    if (r.status() >= 400) console.log("P3 HTTP", r.status(), new URL(r.url()).pathname);
+  });
+  page.on("pageerror", (e) => console.log("P3 browser error", e.name));
+  const r = await page.request.post(`${issuer}/sign-in/email`, {
+    headers: { Origin: origin },
+    data: { email: `${name}@example.com`, password },
+  });
+  assert.equal(r.status(), 200);
+  if (mfa) await enroll(page, password);
+  return page;
+};
+const token = async (params: Record<string, string>, path = "/oauth2/token") => {
+  const r = await fetch(issuer + path, {
+    method: "POST",
+    body: new URLSearchParams({ ...params, resource }),
+  });
+  const json = await r.json();
+  if (!r.ok) console.log("Protocol response", r.status, json.error);
+  return { status: r.status, json };
+};
+const call = (path: string, access: string, method = "GET") =>
+  fetch(resource + path, { method, headers: { Authorization: `Bearer ${access}` } });
+try {
+  const admin = await login("operator-a", required("REVIEW_PASSWORD"));
+  const owner = await login("operator-b", required("WEB_OWNER_PASSWORD"));
+  const user = await login("traveler", required("DEMO_PASSWORD"), false);
+  const draft = (appId: string, kind: string, scopes: string[]) => ({
+    appId,
+    kind,
+    scopes,
+    environment: "production",
+    callback: kind === "web" ? `${demo}/api/auth/ioa/callback` : `${demo}/production/callback`,
+    homepage: demo,
+    privacy: `${demo}/privacy`,
+    purpose: "隔离联调",
+  });
+  async function create(kind: string, scopes: string[]) {
+    const { id: appId } = await ok(owner, "developer/apps", {
+      name: kind === "web" ? "INOTE Community" : `iOA ${kind}`,
+    });
+    const version = await ok(owner, "developer/revisions", draft(appId, kind, scopes));
+    const values = { appId, id: version.id, digest: version.digest };
+    await ok(owner, "developer/submit", values);
+    console.log("Review", kind);
+    await ok(admin, "admin/reviews", { ...values, decision: "approve", reason: "独立审核" });
+    const client = (await get(owner, "me")).versions.find(
+      (v: { id: string }) => v.id === version.id,
+    ).clientId;
+    assert(client);
+    return { appId, client, id: version.id };
+  }
+  const machine = await create("machine", ["app:read", "usage:read"]);
+  const { secret } = await ok(owner, "developer/claim", machine);
+  const creds = {
+    grant_type: "client_credentials",
+    client_id: machine.client,
+    client_secret: secret,
+    scope: "app:read usage:read",
+  };
+  const issued = await token(creds);
+  assert.equal(issued.status, 200);
+  assert(!issued.json.id_token && !issued.json.refresh_token);
+  const access = issued.json.access_token;
+  assert.equal((await call("/app", access)).status, 200);
+  assert.equal((await call("/usage", access)).status, 200);
+  assert.equal((await call("/me", access)).status, 401);
+  assert.equal((await token({ ...creds, scope: "account:read" })).status, 400);
+  assert((await token({ ...creds, client_secret: "incorrect" })).status >= 400);
+  assert.equal((await call("/app/revoke", access, "POST")).status, 204);
+  assert.equal((await call("/app", access)).status, 401);
+  assert.equal((await post(owner, "developer/claim", machine)).status(), 409);
+  assert.equal(
+    (await token({ client_id: machine.client, scope: "openid" }, "/device/code")).status,
+    400,
+  );
+  console.log("PASS M2M scopes, resource isolation, credential verification and token revocation");
+  const device = await create("device", ["openid", "account:read", "grant:read"]);
+  const start = async () => {
+    const r = await token(
+      { client_id: device.client, scope: "openid account:read grant:read" },
+      "/device/code",
+    );
+    assert.equal(r.status, 200);
+    assert.equal(r.json.verification_uri, `${origin}/device`);
+    return r.json;
+  };
+  const poll = (d: { device_code: string }) =>
+    token({
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: d.device_code,
+      client_id: device.client,
+    });
+  const d = await start();
+  assert.equal((await poll(d)).json.error, "authorization_pending");
+  const input = { code: d.user_code };
+  assert.equal((await post(user, "device/approve", input)).status(), 409);
+  await ok(user, "device/inspect", input);
+  assert(!(await post(owner, "device/inspect", input)).ok());
+  await ok(user, "device/approve", input);
+  assert.equal((await post(user, "device/approve", input)).status(), 409);
+  await Bun.sleep(5200);
+  const done = await poll(d);
+  assert.equal(done.status, 200);
+  assert.equal((await call("/me", done.json.access_token)).status, 200);
+  assert.equal((await call("/grant", done.json.access_token)).status, 200);
+  assert((await poll(d)).status >= 400);
+  const grant = (await get(user, "me")).grants.find(
+    (g: { name: string }) => g.name === "iOA device",
+  );
+  await ok(user, "me/grants", { id: grant.id });
+  assert.equal((await call("/me", done.json.access_token)).status, 401);
+  const denied = await start();
+  await ok(user, "device/inspect", { code: denied.user_code });
+  await ok(user, "device/deny", { code: denied.user_code });
+  assert.equal((await poll(denied)).json.error, "access_denied");
+  console.log(
+    "PASS device approval, denial, user isolation, grant revocation and one-time exchange",
+  );
+  const native = await create("native", [
+    "openid",
+    "profile",
+    "account:read",
+    "grant:read",
+    "offline_access",
+  ]);
+  assert(native.client);
+  const api = await createClient({ issuer, clientId: machine.client, clientSecret: secret });
+  const scoped = await api.machine(["app:read"]);
+  assert.equal((await api.read("app", scoped.tokens.access_token)).client_id, machine.client);
+  await assert.rejects(() => api.read("usage", scoped.tokens.access_token), /insufficient_scope/);
+  await api.revokeMachine(scoped.tokens.access_token);
+  const handset = await createClient({ issuer, clientId: device.client });
+  const requestCode = await handset.startDevice(["openid", "account:read"]);
+  await user.setViewportSize({ width: 390, height: 850 });
+  await user.goto(`${origin}/device`);
+  await user.getByLabel("设备验证码").fill(requestCode.user_code);
+  const inspect = user.waitForResponse((r) => r.url() === `${origin}/api/v1/device/inspect`);
+  await user.getByRole("button", { name: "核对设备" }).click();
+  const review = await inspect;
+  const detail = await review.json();
+  console.log("Device browser", review.status(), detail.error ?? "ok", Boolean(detail.purpose));
+  assert.equal(review.status(), 200);
+  await user.getByText("隔离联调").waitFor();
+  if (process.env.IOA_P8 === "1") await user.locator('.device-app [data-icon="blocks"]').waitFor();
+  await user.getByRole("checkbox").check();
+  const shot = async (p: Page, key: string) => {
+    assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await p.screenshot({
+      mask: [p.locator("[data-device-code]")],
+      maskColor: "#cbd5e1",
+      fullPage: true,
+      path: `.p3/${key}.png`,
+    });
+  };
+  await shot(user, "device");
+  await user.getByRole("button", { name: "授权此设备" }).click();
+  await user.getByText(/授权成功/).waitFor();
+  const deviceTokens = await handset.waitForDevice(requestCode);
+  assert.equal(
+    (await handset.read("me", deviceTokens.tokens.access_token)).sub,
+    deviceTokens.subject,
+  );
+  await assert.rejects(
+    () => handset.read("grant", deviceTokens.tokens.access_token),
+    /insufficient_scope/,
+  );
+  const desktop = await createClient({ issuer, clientId: native.client });
+  const redirect = `${demo}/production/callback`;
+  const loginRequest = desktop.authorize(redirect, [
+    "openid",
+    "profile",
+    "account:read",
+    "grant:read",
+    "offline_access",
+  ]);
+  const listener = Bun.serve({
+    hostname: "127.0.0.1",
+    port: Number(new URL(demo).port),
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      return new Response(path === "/production/callback" ? "ok" : "unknown", {
+        status: path === "/production/callback" ? 200 : 404,
+      });
+    },
+  });
+  let userAccess = "";
+  try {
+    await user.goto(loginRequest.url);
+    await user.getByRole("button", { name: "允许访问" }).click();
+    await user.waitForURL((u) => u.pathname === "/production/callback");
+    const cb = user.url();
+    const wrong = new URL(cb);
+    wrong.searchParams.set("state", "other");
+    await assert.rejects(() => loginRequest.finish(wrong.href), /invalid_callback/);
+    const signed = await loginRequest.finish(cb);
+    userAccess = signed.tokens.access_token;
+    assert.equal((await desktop.read("me", userAccess)).sub, signed.subject);
+    assert.equal((await desktop.read("grant", userAccess)).client_id, native.client);
+    await assert.rejects(() => loginRequest.finish(cb), /invalid_callback/);
+    await assert.rejects(() => desktop.read("app", userAccess), /invalid_token/);
+    assert(signed.tokens.refresh_token);
+    const refreshed = await desktop.refresh(signed.tokens.refresh_token);
+    assert.equal(refreshed.subject, signed.subject);
+    assert(refreshed.tokens.refresh_token);
+    const refresh = refreshed.tokens.refresh_token;
+    await desktop.revokeRefresh(refresh);
+    await assert.rejects(() => desktop.refresh(refresh));
+  } finally {
+    await listener.stop(true);
+  }
+  console.log(
+    "PASS SDK device browser, machine scopes, native PKCE callback, state, ID token and scoped APIs",
+  );
+  if (process.env.IOA_P4 === "1") {
+    await diagnostics(owner, user, native.client, machine.client);
+    if (process.env.IOA_P5 === "1")
+      await platformTests(owner, user, machine, native, secret, userAccess, login, admin);
+    if (process.env.IOA_COMMUNITY_DIR) {
+      const site = await create("web", ["openid", "account:read"]);
+      const webSecret =
+        process.env.IOA_P5 === "1"
+          ? await webRotation(owner, site)
+          : (await ok(owner, "developer/claim", site)).secret;
+      await community(user, site.client, webSecret);
+    } else console.log("SKIP AstroDX (IOA_COMMUNITY_DIR unset)");
+  }
+  const external = async (p: Page, password: string) => {
+    const { url } = await ok(p, "external/start", { password });
+    const upstream = await p.request.get(url, { maxRedirects: 0 });
+    assert.equal(upstream.status(), 302);
+    return upstream.headers().location ?? "";
+  };
+  const back = await external(owner, required("WEB_OWNER_PASSWORD"));
+  const returned = async (p: Page, url: string) =>
+    (await p.request.get(url, { maxRedirects: 0 })).headers().location;
+  assert.equal(await returned(user, back), "/security?link=failed");
+  assert.equal(await returned(owner, back), "/security?link=ok");
+  assert.equal(await returned(owner, back), "/security?link=failed");
+  const linked = (await get(owner, "external")).rows;
+  assert.equal(linked.length, 1);
+  assert.equal(
+    await returned(user, await external(user, required("DEMO_PASSWORD"))),
+    "/security?link=failed",
+  );
+  assert.equal((await get(user, "external")).rows.length, 0);
+  await ok(owner, "external/unlink", {
+    password: required("WEB_OWNER_PASSWORD"),
+    id: linked[0].id,
+  });
+  assert.equal((await get(owner, "external")).rows.length, 0);
+  await user.goto(`${origin}/security`);
+  const link = user.locator("form").filter({ hasText: "绑定外部账号" });
+  await link.getByLabel("当前密码").fill(required("DEMO_PASSWORD"));
+  await link.getByRole("button").click();
+  await user.getByText(/· 已绑定/).waitFor();
+  console.log(
+    "PASS external OIDC proof, session and state isolation, collision, unlink and browser relink",
+  );
+  await ok(user, "developer/apply", { publisher: "新主体", contact: "traveler@example.com" });
+  const profile = (await get(user, "me")).profiles[0];
+  await ok(admin, "admin/developers", {
+    submission: profile.submission,
+    decision: "approve",
+    reason: "隔离验收",
+  });
+  const appId = native.appId;
+  const member = { appId, email: "traveler@example.com" };
+  await ok(owner, "team/invite", { ...member, role: "viewer" });
+  assert.equal((await get(user, "team")).shared[0].role, "viewer");
+  const version = draft(appId, "native", ["openid"]);
+  assert.equal((await post(user, "developer/revisions", version)).status(), 404);
+  await ok(owner, "team/invite", { ...member, role: "editor" });
+  const edit = await ok(user, "developer/revisions", version);
+  const archive = await ok(user, "security/export", { password: required("DEMO_PASSWORD") });
+  assert.equal(archive.external.length, 1);
+  assert.equal(archive.collaborations[0].role, "editor");
+  if (process.env.IOA_P6 === "1")
+    assert(archive.reports.some((r: { status: string }) => r.status === "paused"));
+  assert(!JSON.stringify(archive).includes("other-site-id"));
+  assert.equal((await post(user, "developer/submit", { appId, ...edit })).status(), 404);
+  await user.goto(`${origin}/developer`);
+  await user.getByText("协作编辑").waitFor();
+  if (process.env.IOA_P9 === "1")
+    await (await import("./p9")).checkAccess(user, native.client, 404);
+  await shot(user, "team-mobile");
+  const collab = (await get(owner, "team")).members[0];
+  await ok(owner, "team/remove", { appId, id: collab.id });
+  assert.equal((await get(user, "team")).shared.length, 0);
+  assert.equal((await post(user, "developer/revisions", version)).status(), 404);
+  console.log("PASS viewer, editor drafts, owner-only submission and immediate removal");
+  const endpoint = "http://peer:3100/events";
+  assert.equal(
+    (
+      await post(owner, "team/subscribe", { appId, endpoint: "https://other.example/events" })
+    ).status(),
+    403,
+  );
+  const hook = await ok(owner, "team/subscribe", { appId, endpoint });
+  const status = async (paused: boolean) =>
+    ok(admin, "admin/status", { appId, paused, reason: "演练" });
+  const traceStatus = async (p: Page) =>
+    (await p.request.get(`${origin}/api/v1/developer/traces?client_id=${native.client}`)).status();
+  if (process.env.IOA_P9 === "1") {
+    const { checkAccess } = await import("./p9");
+    await checkAccess(owner, native.client, 200);
+    await checkAccess(user, native.client, 404);
+  }
+  await status(true);
+  if (process.env.IOA_P9 === "1")
+    await (await import("./p9")).checkAccess(owner, native.client, 404);
+  if (process.env.IOA_P4 === "1") assert.equal(await traceStatus(owner), 404);
+  assert.equal((await call("/me", userAccess)).status, 401);
+  await status(false);
+  assert.equal((await call("/me", userAccess)).status, 200);
+  const inbox = async () => (await fetch(`${required("IOA_LINK_ISSUER")}/receipts`)).json();
+  for (let i = 0; i < 50; i++) {
+    const all = (await get(owner, "team")).attempts;
+    if (all.length === 3 && all.every((e: { state: string }) => e.state === "sent")) break;
+    await Bun.sleep(450);
+  }
+  const rows = await inbox();
+  assert.equal(rows.length, 4);
+  const ids = new Set<string>();
+  for (const row of rows) {
+    assert(verifyEvent(hook.secret, row.timestamp, row.body, row.signature));
+    assert(!verifyEvent(hook.secret, row.timestamp, `${row.body} `, row.signature));
+    assert(!verifyEvent(hook.secret, row.timestamp, row.body, row.signature, Date.now() + 600000));
+    const msg = JSON.parse(row.body);
+    assert.equal(msg.app_id, appId);
+    assert(!row.body.includes("@") && !row.body.includes("token"));
+    ids.add(msg.id);
+  }
+  assert.equal(ids.size, 3);
+  await owner.goto(`${origin}/developer`);
+  const panel = owner.locator('[data-app="iOA native"]');
+  await panel.getByText("Webhook 订阅").click();
+  await panel.locator('[data-event="app.paused"]').waitFor();
+  await panel.getByText("团队与转交").click();
+  await panel.screenshot({ path: ".p3/webhooks.png" });
+  console.log("PASS signed webhook delivery, idempotent retry, stale and altered body refused");
+  await ok(owner, "team/offer", member);
+  let previousReport: string | undefined;
+  if (process.env.IOA_P6 === "1") {
+    const myGrant = (await get(user, "me")).grants.find(
+      (item: { revisionId: string }) => item.revisionId === native.id,
+    );
+    previousReport = (await ok(user, "me/reports", { grantId: myGrant.id, category: "spam" })).id;
+    assert(previousReport);
+    await ok(admin, "admin/quotas", {
+      id: native.id,
+      appId,
+      environment: "production",
+      version: 2,
+      perMinute: 77,
+      reason: "核实转交前配额",
+    });
+  }
+  const pending = (await get(user, "team")).incoming[0];
+  assert.equal((await post(user, "team/accept", pending)).status(), 403);
+  if (process.env.IOA_P8 === "1") {
+    const blocked = await post(user, "developer/archive", { appId });
+    assert.equal(blocked.status(), 403);
+    assert.equal((await blocked.json()).error, "mfa_required");
+  }
+  await enroll(user, required("DEMO_PASSWORD"));
+  await ok(owner, "team/cancel", { id: pending.id, appId });
+  assert.equal((await post(user, "team/accept", pending)).status(), 409);
+  await ok(owner, "team/offer", member);
+  const current = (await get(user, "team")).incoming[0];
+  assert.equal((await post(user, "team/subscribe", { appId, endpoint })).status(), 404);
+  if (process.env.IOA_P4 === "1") {
+    await ok(owner, "team/invite", { ...member, role: "viewer" });
+    await start();
+    const cookie = (await user.context().cookies(origin))
+      .map((c) => `${c.name}=${c.value}`)
+      .join("; ");
+    const keys = await (await fetch(`${issuer}/jwks`)).json();
+    const child = Bun.spawn(["timeout", "-k", "20", "140", "bash", "scripts/recovery-test.sh"], {
+      stdin: "pipe",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    child.stdin.write(
+      `${JSON.stringify({ access: userAccess, revoked: done.json.access_token, cookie, keys })}\n`,
+    );
+    await child.stdin.end();
+    assert.equal(await child.exited, 0, "cold recovery");
+  }
+  await ok(user, "team/accept", current);
+  if (process.env.IOA_P9 === "1") {
+    const { checkAccess } = await import("./p9");
+    for (const p of [owner, user]) {
+      await checkAccess(p, native.client, 404);
+      const legacy = await get(p, "developer/stats");
+      assert(!legacy.some((r: { name: string }) => r.name === "iOA native"));
+    }
+    console.log(
+      "PASS P9 owner only, paused and transferred client hidden in trends and legacy stats",
+    );
+  }
+  if (process.env.IOA_P4 === "1") {
+    assert.equal(await traceStatus(owner), 404);
+    assert.equal(await traceStatus(user), 404);
+    console.log("PASS suspended and transferred application traces inaccessible");
+  }
+  assert.equal((await post(user, "team/accept", current)).status(), 409);
+  assert.equal((await call("/me", userAccess)).status, 401);
+  assert.equal((await post(owner, "developer/revisions", version)).status(), 404);
+  assert.equal((await get(owner, "team")).hooks.length, 0);
+  const next = await ok(user, "developer/revisions", version);
+  await ok(user, "developer/submit", { appId, ...next });
+  await ok(admin, "admin/reviews", { appId, ...next, decision: "approve", reason: "复核新主体" });
+  assert.equal((await call("/me", userAccess)).status, 401);
+  if (previousReport) {
+    const decision = {
+      id: previousReport,
+      expected: "pending",
+      action: "pause",
+      reason: "历史版本不得暂停新主体",
+    };
+    assert.equal((await post(admin, "admin/reports", decision)).status(), 409);
+    await ok(admin, "admin/reports", { ...decision, action: "dismiss" });
+    const mine = await get(user, "me");
+    const active = mine.versions.find((r: { id: string }) => r.id === next.id);
+    assert(active.status === "active" && active.perMinute === null && active.quotaVersion === null);
+    assert.equal(mine.applications.find((r: { id: string }) => r.id === appId).paused, false);
+    console.log(
+      "PASS previous report cannot pause new owner, closed without suspension, quota cleared on transfer",
+    );
+  }
+  assert.equal((await inbox()).length, 4);
+  assert.equal((await get(user, "team")).hooks.length, 0);
+  console.log(
+    "PASS MFA transfer cancel, accept, replay, old owner/credentials/hooks revoked, new owner reviewed",
+  );
+  if (process.env.IOA_P8 === "1") await (await import("./p8")).publishing(owner, admin, user);
+  if (process.env.IOA_P9 === "1") {
+    const duplicate = await create("machine", ["app:read"]);
+    await (await import("./p9")).analytics(owner, user, machine.client, duplicate.client);
+  }
+} finally {
+  await Promise.all(browser.contexts().map((c) => c.close()));
+  await browser.close();
+}

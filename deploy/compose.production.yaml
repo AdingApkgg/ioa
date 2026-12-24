@@ -1,0 +1,212 @@
+name: ioa
+x-runtime: &runtime
+  restart: unless-stopped
+  pids_limit: 128
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "8m", max-file: "3" }
+x-service: &service
+  <<: *runtime
+  image: ${IOA_API_IMAGE:?}
+  pull_policy: never
+  read_only: true
+  tmpfs: ["/tmp:size=32m,mode=1777"]
+  cap_drop: [ALL]
+  depends_on:
+    postgres: { condition: service_healthy }
+x-identity: &identity
+  IOA_ENV: production
+  IOA_ORIGIN: https://ioa.saop.cc
+  IOA_MAIL_MODE: ${IOA_MAIL_MODE:-smtp}
+  IOA_REGISTRATION: ${IOA_REGISTRATION:-invite}
+  BETTER_AUTH_TELEMETRY: "0"
+services:
+  postgres:
+    <<: *runtime
+    image: postgres:18.6-alpine@sha256:898c60cb390d1085bc97bdd6a1ae968757421df394b071848b52b1c09c89d6a5
+    mem_limit: 768m
+    cpus: 1.5
+    environment:
+      POSTGRES_DB: ioa
+      POSTGRES_USER: ioa
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?}
+      MIGRATE_PASSWORD: ${MIGRATE_PASSWORD:?}
+      API_PASSWORD: ${API_PASSWORD:?}
+      WORKER_PASSWORD: ${WORKER_PASSWORD:?}
+    volumes:
+      - ${IOA_ROOT:-/home/i/ioa}/data/postgres:/var/lib/postgresql
+      - ./init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ioa"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [storage]
+  valkey:
+    <<: *runtime
+    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    mem_limit: 192m
+    cpus: 0.5
+    networks: [storage]
+    tmpfs: ["/data:size=32m"]
+    command:
+      [
+        "valkey-server",
+        "--appendonly",
+        "no",
+        "--save",
+        "",
+        "--maxmemory",
+        "96mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+  migrate:
+    <<: *service
+    profiles: ["maintenance"]
+    networks: [storage]
+    command: ["bun", "migrate.js"]
+    restart: "no"
+    mem_limit: 256m
+    cpus: 1
+    environment:
+      <<: *identity
+      DATABASE_URL: postgres://ioa_migrate:${MIGRATE_PASSWORD:?}@postgres:5432/ioa
+  api:
+    <<: *service
+    networks: [edge, storage]
+    mem_limit: 512m
+    cpus: 2
+    environment:
+      <<: *identity
+      IOA_WEBHOOK_KEY: ${IOA_WEBHOOK_KEY:-}
+      IOA_WEBHOOK_ENDPOINTS: ${IOA_WEBHOOK_ENDPOINTS:-}
+      IOA_MAIL_KEY: ${IOA_MAIL_KEY:?}
+      IOA_TURNSTILE_SITE_KEY: ${IOA_TURNSTILE_SITE_KEY:-}
+      IOA_TURNSTILE_SECRET: ${IOA_TURNSTILE_SECRET:-}
+      IOA_DISPOSABLE_DOMAINS: ${IOA_DISPOSABLE_DOMAINS:-}
+      IOA_OPERATOR_NAME: ${IOA_OPERATOR_NAME:-}
+      IOA_SUPPORT_EMAIL: ${IOA_SUPPORT_EMAIL:-}
+      IOA_GITHUB_CLIENT_ID: ${IOA_GITHUB_CLIENT_ID:-}
+      IOA_GITHUB_CLIENT_SECRET: ${IOA_GITHUB_CLIENT_SECRET:-}
+      IOA_GOOGLE_CLIENT_ID: ${IOA_GOOGLE_CLIENT_ID:-}
+      IOA_GOOGLE_CLIENT_SECRET: ${IOA_GOOGLE_CLIENT_SECRET:-}
+      IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:-}
+      IOA_LINK_CLIENT_ID: ${IOA_LINK_CLIENT_ID:-}
+      IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:-}
+      IOA_INVITE_EMAILS: ${IOA_INVITE_EMAILS:-}
+      IOA_HTTP_PROVIDERS: ${IOA_HTTP_PROVIDERS:-}
+      AHASEND_ACCOUNT_ID: ${AHASEND_ACCOUNT_ID:-}
+      IOA_HTTP_RECEIVERS: ${IOA_HTTP_RECEIVERS:-}
+      BREVO_WEBHOOK_SECRET: ${BREVO_WEBHOOK_SECRET:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      SMTP2GO_WEBHOOK_TOKEN: ${SMTP2GO_WEBHOOK_TOKEN:-}
+      MAILTRAP_WEBHOOK_SECRET: ${MAILTRAP_WEBHOOK_SECRET:-}
+      MAILJET_WEBHOOK_SECRET: ${MAILJET_WEBHOOK_SECRET:-}
+      AHASEND_WEBHOOK_SECRET: ${AHASEND_WEBHOOK_SECRET:-}
+      DATABASE_URL: postgres://ioa_api:${API_PASSWORD:?}@postgres:5432/ioa
+      VALKEY_URL: redis://valkey:6379
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?}
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "if(!(await fetch('http://127.0.0.1:3000/health/ready')).ok)process.exit(1)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  worker:
+    <<: *service
+    mem_limit: 192m
+    cpus: 0.5
+    networks: [storage, delivery]
+    command: ["bun", "worker.js"]
+    environment:
+      <<: *identity
+      DATABASE_URL: postgres://ioa_worker:${WORKER_PASSWORD:?}@postgres:5432/ioa
+      IOA_WEBHOOK_KEY: ${IOA_WEBHOOK_KEY:-}
+      IOA_WEBHOOK_ENDPOINTS: ${IOA_WEBHOOK_ENDPOINTS:-}
+      IOA_MAIL_KEY: ${IOA_MAIL_KEY:?}
+      IOA_HTTP_PROVIDERS: ${IOA_HTTP_PROVIDERS:-}
+      AHASEND_ACCOUNT_ID: ${AHASEND_ACCOUNT_ID:-}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      SMTP2GO_API_KEY: ${SMTP2GO_API_KEY:-}
+      MAILTRAP_API_TOKEN: ${MAILTRAP_API_TOKEN:-}
+      MAILJET_API_KEY: ${MAILJET_API_KEY:-}
+      MAILJET_SECRET_KEY: ${MAILJET_SECRET_KEY:-}
+      AHASEND_API_KEY: ${AHASEND_API_KEY:-}
+      BREVO_MAIL_HOURLY_LIMIT: ${BREVO_MAIL_HOURLY_LIMIT:-}
+      RESEND_MAIL_HOURLY_LIMIT: ${RESEND_MAIL_HOURLY_LIMIT:-}
+      SMTP2GO_MAIL_HOURLY_LIMIT: ${SMTP2GO_MAIL_HOURLY_LIMIT:-}
+      MAILTRAP_MAIL_HOURLY_LIMIT: ${MAILTRAP_MAIL_HOURLY_LIMIT:-}
+      MAILJET_MAIL_HOURLY_LIMIT: ${MAILJET_MAIL_HOURLY_LIMIT:-}
+      AHASEND_MAIL_HOURLY_LIMIT: ${AHASEND_MAIL_HOURLY_LIMIT:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      IOA_SMTP_PROVIDERS: ${IOA_SMTP_PROVIDERS:-}
+      BREVO_SMTP_USER: ${BREVO_SMTP_USER:-}
+      BREVO_SMTP_PASSWORD: ${BREVO_SMTP_PASSWORD:-}
+      MAILJET_SMTP_USER: ${MAILJET_SMTP_USER:-}
+      MAILJET_SMTP_PASSWORD: ${MAILJET_SMTP_PASSWORD:-}
+      RESEND_SMTP_PASSWORD: ${RESEND_SMTP_PASSWORD:-}
+      SMTP2GO_SMTP_USER: ${SMTP2GO_SMTP_USER:-}
+      SMTP2GO_SMTP_PASSWORD: ${SMTP2GO_SMTP_PASSWORD:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "if(Date.now()-Number(await Bun.file('/tmp/heartbeat').text())>60000)process.exit(1)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+  caddy:
+    <<: *runtime
+    image: ${IOA_WEB_IMAGE:?}
+    pull_policy: never
+    mem_limit: 96m
+    cpus: 0.5
+    read_only: true
+    tmpfs: ["/data", "/config", "/tmp"]
+    networks: [edge]
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["127.0.0.1:${IOA_PORT:-18180}:80"]
+    healthcheck:
+      test:
+        ["CMD", "wget", "--header=Host: ioa.saop.cc", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+networks:
+  storage:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${IOA_NETWORK:-10.252.90}.0/28
+  edge:
+    ipam:
+      config:
+        - subnet: ${IOA_NETWORK:-10.252.90}.16/28
+  delivery:
+    ipam:
+      config:
+        - subnet: ${IOA_NETWORK:-10.252.90}.32/28
