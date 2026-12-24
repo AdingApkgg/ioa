@@ -191,8 +191,7 @@ services:
       api: { condition: service_healthy }
     ports: ["127.0.0.1:${IOA_PORT:-18180}:80"]
     healthcheck:
-      test:
-        ["CMD", "/usr/bin/edge-health"]
+      test: ["CMD", "/usr/bin/edge-health"]
       interval: 5s
       timeout: 3s
       retries: 10
