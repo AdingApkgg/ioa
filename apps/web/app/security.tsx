@@ -659,9 +659,11 @@ export function Security({
             </h2>
             <span className="pill">
               {info.enabled
-                ? info.confirmed || info.staffVerified
+                ? info.confirmed
                   ? "已验证"
-                  : "已开启"
+                  : info.staffVerified
+                    ? "后台已验证"
+                    : "已开启"
                 : "未开启"}
             </span>
           </div>
@@ -769,8 +771,13 @@ export function Security({
             输入设备验证码 →
           </Link>
         </section>
-        <section className="sheet">
+        <section className="sheet" id="external">
           <h2>外部账号</h2>
+          {info.enabled && !info.confirmed && (
+            <p className="notice">
+              绑定或解绑前，请先<a href="#mfa">验证动态码</a>，再回到这里操作。
+            </p>
+          )}
           <p>
             先验证当前密码，再到外部平台确认绑定。只有已绑定的账号才能用于登录，邮箱相同不会自动合并。
           </p>

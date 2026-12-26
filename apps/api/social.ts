@@ -29,7 +29,9 @@ const providers = {
     token: "https://oauth2.googleapis.com/token",
   },
   github: {
+    // 账号关联沿用站点标识。GitHub 授权响应中的 iss 则是授权服务器的完整地址。
     issuer: "https://github.com",
+    authorizationIssuer: "https://github.com/login/oauth",
     authorize: "https://github.com/login/oauth/authorize",
     token: "https://github.com/login/oauth/access_token",
   },
@@ -43,7 +45,10 @@ const providers = {
     authorize: "https://oauth.telegram.org/auth",
     token: "https://oauth.telegram.org/token",
   },
-} as const satisfies Record<SocialProvider, { issuer: string; authorize: string; token: string }>;
+} as const satisfies Record<
+  SocialProvider,
+  { issuer: string; authorizationIssuer?: string; authorize: string; token: string }
+>;
 export function availableProviders() {
   return socialProviders
     .filter((k) => settings[k])
@@ -55,6 +60,7 @@ function config(provider: unknown) {
   const key = `IOA_${provider.toUpperCase()}_CLIENT_`;
   return {
     ...entry,
+    authorizationIssuer: "authorizationIssuer" in entry ? entry.authorizationIssuer : entry.issuer,
     provider,
     client: required(`${key}ID`),
     secret: required(`${key}SECRET`),
@@ -228,9 +234,11 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     if (q.getAll("state").length !== 1 || q.getAll("code").length !== 1)
       throw new Problem("invalid_link");
     stage = "issuer";
+    const issuers = q.getAll("iss");
     if (
-      (o.provider === "discord" && !q.has("iss")) ||
-      (q.has("iss") && (q.getAll("iss").length !== 1 || q.get("iss") !== o.issuer))
+      (o.provider === "discord" && issuers.length === 0) ||
+      issuers.length > 1 ||
+      (issuers.length === 1 && issuers[0] !== o.authorizationIssuer)
     )
       throw new Problem("invalid_link");
     stage = "pending_state";

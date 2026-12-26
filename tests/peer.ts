@@ -85,6 +85,7 @@ for (const provider of ["github", "google", "discord", "telegram"]) {
     )
       return c.text("invalid", 400);
     const params = new URLSearchParams({ state: q.state });
+    if (provider === "github") params.set("iss", "https://github.com/login/oauth");
     if (discord) params.set("iss", "https://discord.com");
     const scenario = c.req.header("X-IOA-Test");
     if (scenario === "deny") {

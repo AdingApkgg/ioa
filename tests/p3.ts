@@ -7,7 +7,7 @@ const { createClient, verifyEvent }: typeof import("../packages/sdk/index") = aw
 );
 
 import { community } from "./astrodx";
-import { compose, enroll } from "./helpers";
+import { compose, enroll, totp } from "./helpers";
 import { diagnostics } from "./p4";
 import { platformTests, webRotation } from "./p5";
 
@@ -49,7 +49,7 @@ async function waitForSocialWindow() {
     }
   }
 }
-const methods = new WeakMap<Page, { backupCodes: string[] }>();
+const methods = new WeakMap<Page, { totpURI: string; backupCodes: string[] }>();
 const login = async (name: string, password: string, mfa = true) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   page.setDefaultTimeout(10000);
@@ -97,9 +97,6 @@ try {
     assert.equal(await user.getByRole("button", button).count(), 0);
   }
   assert.equal(await visitor.getByRole("link", manageLink).count(), 0);
-  for (const provider of ["github", "google"]) await ok(visitor, "social/start", { provider });
-  const names = (await visitor.context().cookies(origin)).map((cookie) => cookie.name);
-  assert(names.includes("ioa.social.github") && names.includes("ioa.social.google"));
   // 页面打开后另一个标签完成登录时，点击不应再向登录接口发送冲突请求。
   let starts = 0;
   visitor.on("request", (req) => {
@@ -319,6 +316,7 @@ try {
     assert.equal(upstream.status(), 302);
     return upstream.headers().location ?? "";
   };
+  const githubIssuer = "https://github.com/login/oauth";
   const social = async (
     p: Page,
     provider: string,
@@ -338,6 +336,10 @@ try {
     const callback = upstream.headers().location ?? "";
     assert(callback.startsWith(`${issuer}/callback/${provider}?`));
     const query = new URL(callback).searchParams;
+    if (provider === "github") {
+      assert(callback.includes(`iss=${encodeURIComponent(githubIssuer)}`));
+      assert.deepEqual(query.getAll("iss"), [githubIssuer]);
+    }
     if (provider === "discord") assert.deepEqual(query.getAll("iss"), ["https://discord.com"]);
     if (scenario === "deny") assert.equal(query.get("error"), "access_denied");
     else assert(query.get("code"));
@@ -355,8 +357,7 @@ try {
     ["discord", "https://discord.com", admin, "REVIEW_PASSWORD", "operator-a", 0],
     ["telegram", "https://oauth.telegram.org", admin, "REVIEW_PASSWORD", "operator-a", 1],
   ] as const;
-  // 两组分别用满 18 次 social 限额。若开头的 409 还占用额度，先等窗口自然结束。
-  await waitForSocialWindow();
+  // 拒绝授权和跨提供方 Cookie 检查使用首个窗口，后两组各需 17 和 18 次。
   for (const provider of ["discord", "telegram"]) {
     const anon = await browser.newPage();
     const denied = await social(anon, provider, undefined, "deny");
@@ -364,6 +365,14 @@ try {
     assert.equal(await (await anon.request.get(`${issuer}/get-session`)).json(), null);
     await anon.context().close();
   }
+  // 复用 Cookie 隔离检查的 GitHub 请求，验证旧回调省略 iss 也能进入两步验证。
+  const legacy = await browser.newPage();
+  const legacyCallback = new URL(await social(legacy, "github"));
+  legacyCallback.searchParams.delete("iss");
+  await ok(legacy, "social/start", { provider: "google" });
+  const names = (await legacy.context().cookies(origin)).map((cookie) => cookie.name);
+  assert(names.includes("ioa.social.github") && names.includes("ioa.social.google"));
+  await waitForSocialWindow();
   for (const [provider, expectedIssuer, current, credential, name, index] of providers) {
     if (provider === "discord") await waitForSocialWindow();
     const anon = await browser.newPage();
@@ -378,7 +387,22 @@ try {
     }
     const binding = await social(current, provider, password);
     assert.equal(await finish(anon, binding), loginFailure);
+    if (provider === "github") {
+      // 错误和重复的 iss 必须在消费 state 或兑换授权码之前拒绝。
+      const wrong = new URL(binding);
+      wrong.searchParams.set("iss", "https://github.com");
+      assert.equal(await finish(current, wrong.href), loginFailure);
+      const duplicate = new URL(binding);
+      duplicate.searchParams.append("iss", githubIssuer);
+      assert.equal(await finish(current, duplicate.href), loginFailure);
+      assert.equal((await get(current, "external")).rows.length, 0);
+    }
     assert.equal(await finish(current, binding), "/security?link=ok");
+    if (provider === "github") {
+      assert.equal(await finish(legacy, legacyCallback.href), "/mfa");
+      assert.equal(await (await legacy.request.get(`${issuer}/get-session`)).json(), null);
+      await legacy.context().close();
+    }
     if (provider === "discord") {
       // 必须在已绑定后验证；未绑定用户不论有没有 iss 都会被拒绝。
       const missingIssuer = new URL(await social(anon, provider));
@@ -388,12 +412,15 @@ try {
     }
     const cb = await social(anon, provider);
     const mfa = methods.get(current);
+    if (provider === "github") assert(mfa);
     assert.equal(await finish(anon, cb), mfa ? "/mfa" : "/account");
     if (mfa) {
       assert.equal(await session(), null);
-      const code = mfa.backupCodes[index];
+      const github = provider === "github";
+      const code = github ? await totp(mfa.totpURI) : mfa.backupCodes[index];
       assert(code);
-      const complete = await anon.request.post(`${issuer}/two-factor/verify-backup-code`, {
+      const verify = github ? "verify-totp" : "verify-backup-code";
+      const complete = await anon.request.post(`${issuer}/two-factor/${verify}`, {
         headers: { Origin: origin },
         data: { code },
       });
@@ -409,7 +436,7 @@ try {
     await anon.context().close();
   }
   console.log(
-    "PASS P10 GitHub, Google, Discord and Telegram fixtures, consent denial, PKCE, issuer, subject, nonce, explicit binding, no email merge, isolated callback, MFA, replay and unlink",
+    "PASS P10 GitHub, Google, Discord and Telegram fixtures, consent denial, PKCE, issuer, subject, nonce, explicit binding, no email merge, isolated callback, TOTP, recovery codes, replay and unlink",
   );
   const back = await external(owner, required("WEB_OWNER_PASSWORD"));
   const returned = async (p: Page, url: string) =>
