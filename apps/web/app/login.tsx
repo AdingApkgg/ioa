@@ -5,9 +5,9 @@ import { Challenge } from "./components/challenge";
 import { useLanguage } from "./components/language";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { post, registrationStatus, socialLabels, socialProviders } from "./lib/api";
+import { ApiError, post, registrationStatus, socialLabels, socialProviders } from "./lib/api";
 import { keyLogin } from "./lib/factors";
-import { submit } from "./lib/session";
+import { afterLogin, session, submit } from "./lib/session";
 
 export default function Login() {
   const { t, toggle } = useLanguage();
@@ -15,13 +15,36 @@ export default function Login() {
   const [nonce, reset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
+  const [signedIn, setSignedIn] = useState<boolean>();
   const [settings, load] = useState<Awaited<ReturnType<typeof registrationStatus>>>();
   useEffect(() => {
     registrationStatus()
       .then(load)
       .catch(() => {});
   }, []);
-  const providers = search ? [] : socialProviders.filter((name) => settings?.[name] === true);
+  useEffect(() => {
+    // 带授权请求的登录页由原 OAuth 流程决定是否需要重新登录。
+    if (search) return;
+    let version = 0;
+    async function refresh() {
+      const request = ++version;
+      const active = await session().then(Boolean, () => undefined);
+      if (request === version && active !== undefined) setSignedIn(active);
+    }
+    function visible() {
+      if (document.visibilityState === "visible") void refresh();
+    }
+    void refresh();
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("pageshow", visible);
+    return () => {
+      version++;
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("pageshow", visible);
+    };
+  }, [search]);
+  const providers =
+    search || signedIn !== false ? [] : socialProviders.filter((name) => settings?.[name] === true);
   const [message, setMessage] = useState(
     hash === "#social-failed"
       ? t(
@@ -30,6 +53,41 @@ export default function Login() {
         )
       : "",
   );
+  if (!search && signedIn) {
+    return (
+      <>
+        {toggle}
+        <p className="eyebrow">iOA</p>
+        <h1>{t("已登录 iOA", "Signed in to iOA")}</h1>
+        <p className="lead">
+          {hash === "#social-failed"
+            ? t(
+                "外部授权没有完成，当前账号仍已登录。请在同一浏览器的安全设置中重新发起绑定。",
+                "Authorization didn't finish. You're still signed in. Restart linking in Security in this browser.",
+              )
+            : t(
+                "添加登录方式请前往安全设置。要换账号，请先退出或使用无痕窗口。",
+                "Add a sign-in method in Security. To switch accounts, sign out or use a private window.",
+              )}
+        </p>
+        <Link className="main-link" to="/security">
+          {t("绑定或管理外部账号", "Link or manage external accounts")}
+        </Link>
+        <Button
+          className="mt-3"
+          variant="outline"
+          onClick={() => window.location.assign(afterLogin("/account"))}
+        >
+          {hash === "#admin"
+            ? t("进入管理后台", "Open admin")
+            : t("继续使用当前账号", "Continue with this account")}
+        </Button>
+        <Link className="sub-link" to="/">
+          {t("查看当前账号或退出登录", "View account or sign out")}
+        </Link>
+      </>
+    );
+  }
   return (
     <>
       {toggle}
@@ -113,12 +171,23 @@ export default function Login() {
                   setBusy(true);
                   setMessage("");
                   try {
+                    // 另一个标签可能刚完成登录，避免把已登录会话当作匿名登录发起。
+                    if (await session()) {
+                      setSignedIn(true);
+                      setBusy(false);
+                      return;
+                    }
                     const { url } = await post("social/start", {
                       provider,
                       challenge: new FormData(form).get("challenge"),
                     });
                     location.assign(url);
                   } catch (err) {
+                    if (err instanceof ApiError && err.code === "already_signed_in") {
+                      setSignedIn(true);
+                      setBusy(false);
+                      return;
+                    }
                     reset((n) => n + 1);
                     setMessage(
                       err instanceof Error ? err.message : t("登录失败", "Sign-in failed"),

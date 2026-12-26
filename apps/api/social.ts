@@ -19,7 +19,9 @@ import { strong } from "./security";
 type Current = typeof auth.$Infer.Session;
 const random = () => randomBytes(32).toString("base64url");
 const fixture = !production && process.env.IOA_P3_PEER === "1";
-const cookie = production ? "__Host-ioa.social" : "ioa.social";
+// 在不同标签页授权不同提供方时，后打开的页面不能覆盖另一家的浏览器凭据。
+const browserCookie = (provider: SocialProvider) =>
+  `${production ? "__Host-" : ""}ioa.social.${provider}`;
 const providers = {
   google: {
     issuer: "https://accounts.google.com",
@@ -100,7 +102,7 @@ export async function startSocial(
     ]))
   )
     throw new Problem("service_unavailable", 503);
-  setCookie(c, cookie, browser, {
+  setCookie(c, browserCookie(o.provider), browser, {
     path: "/",
     httpOnly: true,
     sameSite: "Lax",
@@ -125,7 +127,9 @@ async function identify(
   code: string,
   verifier: string,
   nonce: string,
+  mark: (step: "token_exchange" | "user_info" | "id_token") => void,
 ) {
+  mark("token_exchange");
   const headers = new Headers({ accept: "application/json" });
   const form = new URLSearchParams({
     code,
@@ -157,6 +161,7 @@ async function identify(
     )
       throw new Problem("invalid_link");
     const account = accounts[o.provider];
+    mark("user_info");
     const res = await fetch(fixture ? `http://peer:3100/${o.provider}/user` : account.url, {
       headers: {
         Authorization: `Bearer ${body.access_token}`,
@@ -181,6 +186,7 @@ async function identify(
     if (!Number.isSafeInteger(id) || id <= 0) throw new Problem("invalid_link");
     return String(id);
   }
+  mark("id_token");
   const { payload } = await jwtVerify(body.id_token, keys[o.provider], {
     issuer: o.issuer,
     audience: o.client,
@@ -200,36 +206,64 @@ async function identify(
 // state 和浏览器随机值同时匹配才消费。回调中的邮箱、跳转地址和账号 ID 一概不用。
 export async function finishSocial(c: Context, cache: RedisClient, provider: string) {
   let failure = "/login#social-failed";
+  let stage = "configuration";
   try {
     const o = config(provider);
     const q = new URL(c.req.url).searchParams;
-    const browser = getCookie(c, cookie);
+    if (q.has("error")) {
+      const known = [
+        "access_denied",
+        "redirect_uri_mismatch",
+        "application_suspended",
+        "invalid_scope",
+      ];
+      const rejected = known.find((key) => key === q.get("error"));
+      stage = rejected ?? "provider_rejected";
+      throw new Problem("invalid_link");
+    }
+    stage = "browser_cookie";
+    const browser = getCookie(c, browserCookie(o.provider));
+    if (!browser) throw new Problem("invalid_link");
+    stage = "callback_parameters";
+    if (q.getAll("state").length !== 1 || q.getAll("code").length !== 1)
+      throw new Problem("invalid_link");
+    stage = "issuer";
     if (
-      !browser ||
-      q.has("error") ||
-      q.getAll("state").length !== 1 ||
-      q.getAll("code").length !== 1 ||
       (o.provider === "discord" && !q.has("iss")) ||
       (q.has("iss") && (q.getAll("iss").length !== 1 || q.get("iss") !== o.issuer))
     )
       throw new Problem("invalid_link");
+    stage = "pending_state";
     const saved = await cache.send("GETDEL", [
       pendingKey(provider, field(q.get("state")), browser),
     ]);
     if (!saved) throw new Problem("invalid_link");
     const pending = JSON.parse(String(saved));
+    stage = "session";
     const current = await auth.api.getSession({ headers: c.req.raw.headers });
     if ((current?.session.id ?? null) !== pending.session) throw new Problem("invalid_link");
     if (current) {
       failure = "/security?link=failed";
+      stage = "mfa_required";
       if (current.user.twoFactorEnabled && !(await strong(cache, current)))
         throw new Problem("mfa_required");
     }
-    const subject = await identify(o, field(q.get("code"), 2048), pending.verifier, pending.nonce);
+    stage = "provider_identity";
+    const subject = await identify(
+      o,
+      field(q.get("code"), 2048),
+      pending.verifier,
+      pending.nonce,
+      (step) => {
+        stage = step;
+      },
+    );
     if (current) {
+      stage = "binding";
       await bindIdentity(current, o.issuer, subject);
       return c.redirect("/security?link=ok", 303);
     }
+    stage = "linked_login";
     const [linked] = await db
       .select({ uid: user.id, email: user.email, mfa: user.twoFactorEnabled, id: externalLinks.id })
       .from(externalLinks)
@@ -265,6 +299,9 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     for (const value of cookies) c.header("Set-Cookie", value, { append: true });
     return c.redirect(mfa ? "/mfa" : "/account", 303);
   } catch {
+    // 只记录受控枚举，不记录外部错误正文、URL、身份、浏览器凭据或票据。
+    if (production && isSocialProvider(provider))
+      console.warn("social callback failed", provider, stage);
     return c.redirect(failure, 303);
   }
 }

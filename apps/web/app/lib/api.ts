@@ -64,6 +64,11 @@ const errors: Record<string, string> = {
   domain_unverified: "尚未查到指定的 DNS TXT 记录，请核实后重新提交。",
   invalid_scope: "权限超出了可申请范围。",
 };
+export class ApiError extends Error {
+  constructor(readonly code: string) {
+    super(errors[code] ?? "操作未完成，请刷新页面重试。");
+  }
+}
 export async function post(path: string, body: Record<string, unknown>) {
   const response = await fetch(`/api/v1/${path}`, {
     method: "POST",
@@ -71,6 +76,6 @@ export async function post(path: string, body: Record<string, unknown>) {
     body: JSON.stringify(body),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(errors[result.error] ?? "操作未完成，请刷新页面重试。");
+  if (!response.ok) throw new ApiError(result.error);
   return result;
 }

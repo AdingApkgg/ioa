@@ -80,6 +80,39 @@ try {
   const admin = await login("operator-a", required("REVIEW_PASSWORD"));
   const owner = await login("operator-b", required("WEB_OWNER_PASSWORD"));
   const user = await login("traveler", required("DEMO_PASSWORD"), false);
+  const conflict = await post(user, "social/start", { provider: "github" });
+  assert.equal(conflict.status(), 409);
+  assert.equal((await conflict.json()).error, "already_signed_in");
+  await user.goto(`${origin}/login`);
+  await user.getByText(/已登录/).waitFor();
+  const manageLink = { name: "绑定或管理外部账号" };
+  const manage = user.getByRole("link", manageLink);
+  await manage.waitFor();
+  assert.equal(await manage.getAttribute("href"), "/security");
+  const visitor = await browser.newPage();
+  await visitor.goto(`${origin}/login`);
+  for (const label of ["GitHub", "Google", "Discord", "Telegram"]) {
+    const button = { name: `使用 ${label} 登录`, exact: true };
+    await visitor.getByRole("button", button).waitFor();
+    assert.equal(await user.getByRole("button", button).count(), 0);
+  }
+  assert.equal(await visitor.getByRole("link", manageLink).count(), 0);
+  for (const provider of ["github", "google"]) await ok(visitor, "social/start", { provider });
+  const names = (await visitor.context().cookies(origin)).map((cookie) => cookie.name);
+  assert(names.includes("ioa.social.github") && names.includes("ioa.social.google"));
+  // 页面打开后另一个标签完成登录时，点击不应再向登录接口发送冲突请求。
+  let starts = 0;
+  visitor.on("request", (req) => {
+    if (req.url() === `${origin}/api/v1/social/start`) starts++;
+  });
+  await visitor.route("**/api/auth/get-session", (route) =>
+    route.fulfill({ json: { user: { name: "Traveler" } } }),
+  );
+  await visitor.getByRole("button", { name: "使用 GitHub 登录", exact: true }).click();
+  await visitor.getByRole("link", manageLink).waitFor();
+  assert.equal(starts, 0);
+  await visitor.context().close();
+  console.log("PASS anonymous social buttons, signed-in security link and login conflict");
   const draft = (appId: string, kind: string, scopes: string[]) => ({
     appId,
     kind,
@@ -322,7 +355,8 @@ try {
     ["discord", "https://discord.com", admin, "REVIEW_PASSWORD", "operator-a", 0],
     ["telegram", "https://oauth.telegram.org", admin, "REVIEW_PASSWORD", "operator-a", 1],
   ] as const;
-  // 两组分别用 18 次 social 限额。先测试拒绝授权，随后只等隔离栈的窗口自然结束。
+  // 两组分别用满 18 次 social 限额。若开头的 409 还占用额度，先等窗口自然结束。
+  await waitForSocialWindow();
   for (const provider of ["discord", "telegram"]) {
     const anon = await browser.newPage();
     const denied = await social(anon, provider, undefined, "deny");
