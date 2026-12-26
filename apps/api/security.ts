@@ -5,7 +5,15 @@ import { email, field, hash, Problem } from "../../packages/auth/review";
 import { allowedAdmin, permissions, type StaffRole } from "../../packages/auth/staff";
 import { record, revokeIdentity } from "../../packages/db/identity";
 import { notify } from "../../packages/db/mail";
-import { apps, audit, events, holds, outbox, staffSessions } from "../../packages/db/platform";
+import {
+  apps,
+  audit,
+  emailAddresses,
+  events,
+  holds,
+  outbox,
+  staffSessions,
+} from "../../packages/db/platform";
 import { passkey, session, user } from "../../packages/db/schema";
 import { changeCredentials } from "./credentials";
 import { links } from "./external";
@@ -77,13 +85,33 @@ export function secureAuth(
         (input.oauth_query || input.trustDevice || input.createSession || input.disableSession))
     )
       return deny();
-    if (
-      login &&
-      typeof input.email === "string" &&
-      !(await allow(hash(input.email.trim().toLowerCase()), "identity"))
-    )
-      return Response.json({ error: "rate_limited" }, { status: 429 });
     if (login) {
+      // 仅归一化密码登录标识。主邮箱、找回路径、OIDC 声明和 MFA 均由原账号决定。
+      if (typeof input.email === "string" && input.email.length <= 254) {
+        const address = input.email.trim().toLowerCase();
+        const [owner] = await db
+          .select({ email: user.email })
+          .from(emailAddresses)
+          .innerJoin(user, eq(emailAddresses.userId, user.id))
+          .where(
+            and(
+              eq(emailAddresses.email, address),
+              eq(emailAddresses.primary, false),
+              eq(user.emailVerified, true),
+            ),
+          );
+        if (!(await allow(hash(owner?.email ?? address), "identity")))
+          return Response.json({ error: "rate_limited" }, { status: 429 });
+        if (owner) {
+          const headers = new Headers(req.headers);
+          headers.delete("content-length");
+          req = new Request(req.url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ ...input, email: owner.email }),
+          });
+        }
+      } else return Response.json({ error: "invalid_input" }, { status: 400 });
       try {
         await challenge(req.headers.get("X-IOA-Challenge"), "login");
       } catch (e) {
@@ -154,7 +182,7 @@ export function secureAuth(
           .onConflictDoNothing();
       }
       await record(tx, path, uid, target, "ok", requestId);
-      if (message) await notify(tx, current.user.email, message);
+      if (message) await notify(tx, uid, message);
     });
     return res;
   };
@@ -193,7 +221,16 @@ export async function securityOverview(cache: RedisClient, current: Current) {
     .where(eq(audit.actor, uid))
     .orderBy(desc(audit.createdAt))
     .limit(50);
+  const aliases = await db
+    .select()
+    .from(emailAddresses)
+    .where(and(eq(emailAddresses.userId, uid), eq(emailAddresses.primary, false)))
+    .orderBy(emailAddresses.email);
   return {
+    aliases: aliases.map(({ email }) => email),
+    recoveryEmail: aliases.find((row) => row.recovery)?.email ?? current.user.email,
+    notificationEmail: aliases.find((row) => row.notifications)?.email ?? current.user.email,
+    aliasLogin: true,
     enabled: !!current.user.twoFactorEnabled,
     confirmed: await strong(cache, current),
     staffVerified: await staffVerified(current),
@@ -213,7 +250,17 @@ export async function privateAction(
   action: string,
   data: Input,
 ) {
-  if (["password", "email-start", "email-confirm"].includes(action)) {
+  if (
+    [
+      "password",
+      "email-start",
+      "email-confirm",
+      "alias-start",
+      "alias-confirm",
+      "alias-remove",
+      "alias-settings",
+    ].includes(action)
+  ) {
     if (s.user.twoFactorEnabled && !(await strong(cache, s)))
       throw new Problem("mfa_required", 403);
     return changeCredentials(cache, s, action, data, headers.get("x-request-id") ?? undefined);
@@ -227,7 +274,7 @@ export async function privateAction(
     const security = await securityOverview(cache, s);
     await db.transaction(async (tx) => {
       await record(tx, "account.export", uid);
-      await notify(tx, s.user.email, "已导出个人资料");
+      await notify(tx, uid, "已导出个人资料");
     });
     return {
       user: { id: uid, ...info.me },
@@ -258,7 +305,7 @@ export async function privateAction(
       .values({ userId: uid, kind: "closing", reason: "本人申请注销", eraseAt });
     await revokeIdentity(tx, uid);
     await record(tx, "account.closing", uid);
-    await notify(tx, s.user.email, "已冻结账号。七天后将清理身份资料，期间可联系管理员申请恢复。");
+    await notify(tx, uid, "已冻结账号。七天后将清理身份资料，期间可联系管理员申请恢复。");
     return { eraseAt };
   });
 }
@@ -365,11 +412,7 @@ export async function moderate(s: Current, data: Input, requestId?: string) {
     } else throw new Problem("invalid_input");
     await tx.insert(events).values({ userId: s.user.id, target: uid, action, reason });
     await record(tx, action, s.user.id, uid, "ok", requestId);
-    await notify(
-      tx,
-      target.email,
-      action === "ban" ? "账号已暂停使用" : "账号使用已恢复，请重新登录",
-    );
+    await notify(tx, uid, action === "ban" ? "账号已暂停使用" : "账号使用已恢复，请重新登录");
     return { ok: true };
   });
 }

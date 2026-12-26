@@ -5,6 +5,15 @@ export const labels = {
   ops: "运维员",
   auditor: "审计员",
 } as const;
+export const adminPublisher = "iOA";
+export function developerPublisher(
+  role: StaffRole | null,
+  profile?: { status: string; publisher: string },
+) {
+  if (role && role !== "admin") return null;
+  if (profile?.status === "approved") return profile.publisher;
+  return role === "admin" ? adminPublisher : null;
+}
 export function permissions(role: StaffRole | null) {
   const admin = role === "admin";
   return {

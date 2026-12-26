@@ -67,7 +67,7 @@ export async function externalAction(
         .returning();
       if (!row) throw new Problem("not_found", 404);
       await record(tx, "identity.unlink", s.user.id, row.id);
-      await notify(tx, s.user.email, "已解绑外部账号");
+      await notify(tx, s.user.id, "已解绑外部账号");
       return { ok: true };
     });
   }
@@ -156,6 +156,6 @@ export async function bindIdentity(s: Current, issuer: string, subject: string) 
       .returning();
     if (!row) throw new Problem("already_bound", 409);
     await record(tx, "identity.link", s.user.id, row.id);
-    await notify(tx, s.user.email, "已绑定外部账号");
+    await notify(tx, s.user.id, "已绑定外部账号");
   });
 }

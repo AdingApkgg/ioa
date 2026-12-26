@@ -7,13 +7,13 @@ import {
   apps,
   collaborators,
   deliveries,
-  developers,
   holds,
   revisions,
   subscriptions,
   transfers,
 } from "../../packages/db/platform";
 import { user } from "../../packages/db/schema";
+import { effectiveDevelopers } from "./developers";
 import { retireAccess } from "./management";
 
 type Session = typeof auth.$Infer.Session;
@@ -56,12 +56,12 @@ export async function teamOverview(s: Session) {
       id: transfers.id,
       appId: apps.id,
       name: apps.name,
-      from: developers.publisher,
+      from: effectiveDevelopers.publisher,
       expires: transfers.expires,
     })
     .from(transfers)
     .innerJoin(apps, eq(apps.id, transfers.appId))
-    .innerJoin(developers, eq(developers.userId, apps.userId))
+    .innerJoin(effectiveDevelopers, eq(effectiveDevelopers.userId, apps.userId))
     .where(and(eq(transfers.userId, uid), gt(transfers.expires, new Date())));
   const outgoing = await db
     .select({
@@ -98,8 +98,8 @@ export async function teamOverview(s: Session) {
 async function approved(tx: Tx, uid: string) {
   const [dev] = await tx
     .select()
-    .from(developers)
-    .where(and(eq(developers.userId, uid), eq(developers.status, "approved")));
+    .from(effectiveDevelopers)
+    .where(eq(effectiveDevelopers.userId, uid));
   const [blocked] = await tx.select().from(holds).where(eq(holds.userId, uid));
   if (!dev || blocked) throw new Problem("not_eligible", 403);
 }

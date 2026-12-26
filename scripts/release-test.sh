@@ -96,6 +96,37 @@ if [[ ${1:-} == p4 ]]; then
 fi
 compose run --no-deps --rm -T migrate
 pg < "$out/permissions.sql"
+pg <<'SQL'
+BEGIN;
+SET LOCAL ROLE ioa_api;
+INSERT INTO "user"(id,name,email,created_at,updated_at)
+  VALUES ('address-test','Test','initial@example.test',now(),now());
+INSERT INTO ioa_email_address(email,user_id) VALUES ('secondary@example.test','address-test');
+UPDATE ioa_email_address SET recovery=true,notifications=true WHERE email='secondary@example.test';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM ioa_email_address WHERE recovery AND notifications AND user_id='address-test')
+    THEN RAISE EXCEPTION 'secondary route'; END IF;
+  DELETE FROM ioa_email_address WHERE is_primary AND user_id='address-test';
+  IF FOUND THEN RAISE EXCEPTION 'direct primary deletion'; END IF;
+  BEGIN
+    UPDATE "user" SET email='Secondary@example.test' WHERE id='address-test';
+    RAISE EXCEPTION 'duplicate email accepted';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+END $$;
+INSERT INTO ioa_hold(user_id,kind,reason) VALUES ('address-test','closing','test');
+SET LOCAL ROLE ioa_worker;
+UPDATE "user" SET email='address-test@deleted.invalid' WHERE id='address-test';
+UPDATE ioa_hold SET kind='erased' WHERE user_id='address-test';
+RESET ROLE;
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM ioa_email_address WHERE user_id='address-test')
+    THEN RAISE EXCEPTION 'addresses not erased'; END IF;
+END $$;
+ROLLBACK;
+SQL
+echo "PASS email catalog, production roles, primary collision, routes and erasure"
 if [[ ${1:-} == p4 ]]; then
   test "$(pg -c "select credential_version from ioa_revision where id='upgrade-revision' and digest='upgrade-digest'")" = 0
   # 此行仅为回退兼容性样本。实际授权须使用 staff-role.sql。

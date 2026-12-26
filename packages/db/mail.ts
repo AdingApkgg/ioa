@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { and, eq, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { CompactEncrypt, compactDecrypt } from "jose";
 import { required } from "../config";
-import { outbox } from "./platform";
+import { emailAddresses, outbox } from "./platform";
 
 const key = () =>
   createHash("sha256")
@@ -32,7 +33,37 @@ export async function letter(envelope: string, id: string) {
   if (protectedHeader.kid !== id) throw new Error("wrong message");
   return JSON.parse(new TextDecoder().decode(plaintext)) as Mail;
 }
-export async function notify(db: Pick<NodePgDatabase, "insert">, to: string, action: string) {
+// 收件策略按账号读取。验证码、旧主邮箱和安全设置变更确认必须直达指定地址。
+export async function recipient(
+  db: Pick<NodePgDatabase, "select">,
+  uid: string,
+  purpose: "notifications" | "recovery",
+) {
+  const rows = await db
+    .select({ email: emailAddresses.email, primary: emailAddresses.primary })
+    .from(emailAddresses)
+    .where(
+      and(
+        eq(emailAddresses.userId, uid),
+        or(eq(emailAddresses.primary, true), eq(emailAddresses[purpose], true)),
+      ),
+    );
+  const owner = rows.find((row) => row.primary);
+  if (!owner) throw new Error("missing primary email");
+  return rows.find((row) => !row.primary)?.email ?? owner.email;
+}
+export async function notify(
+  db: Pick<NodePgDatabase, "insert" | "select">,
+  uid: string,
+  action: string,
+) {
+  await notifyAddress(db, await recipient(db, uid, "notifications"), action);
+}
+export async function notifyAddress(
+  db: Pick<NodePgDatabase, "insert">,
+  to: string,
+  action: string,
+) {
   await enqueue(db, "security", {
     to,
     subject: "iOA 账号安全提醒",

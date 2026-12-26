@@ -265,7 +265,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     }
     stage = "linked_login";
     const [linked] = await db
-      .select({ uid: user.id, email: user.email, mfa: user.twoFactorEnabled, id: externalLinks.id })
+      .select({ uid: user.id, mfa: user.twoFactorEnabled, id: externalLinks.id })
       .from(externalLinks)
       .innerJoin(user, eq(user.id, externalLinks.userId))
       .where(
@@ -294,7 +294,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     if (!cookies.length) throw new Problem("invalid_link");
     await db.transaction(async (tx) => {
       await record(tx, mfa ? "identity.challenge" : "identity.login", linked.uid, linked.id);
-      if (!mfa) await notify(tx, linked.email, "已使用绑定的外部账号登录");
+      if (!mfa) await notify(tx, linked.uid, "已使用绑定的外部账号登录");
     });
     for (const value of cookies) c.header("Set-Cookie", value, { append: true });
     return c.redirect(mfa ? "/mfa" : "/account", 303);

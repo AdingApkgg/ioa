@@ -28,6 +28,8 @@ const errors: Record<string, string> = {
   same_password: "新密码须与当前密码不同。",
   same_email: "请输入与原邮箱不同的新地址。",
   email_unavailable: "此地址已被使用，请选择其他邮箱。",
+  alias_limit: "最多可绑定 5 个备用邮箱，请先移除一个。",
+  alias_not_found: "未找到这个备用邮箱，请刷新后查看。",
   invalid_icon: "请选择可用的应用图标。",
   archive_denied: "请由负责人输入完整应用名称。",
   invalid_quota: "配额应为 1 至 600 的整数。",

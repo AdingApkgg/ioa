@@ -24,6 +24,44 @@ const owner = () =>
     .notNull()
     .references(() => user.id);
 
+// 主邮箱由 user 的触发器维护。注册验证完成前也要占位，登录仍须检查 emailVerified。
+export const emailAddresses = pgTable(
+  "ioa_email_address",
+  {
+    email: text("email").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    primary: boolean("is_primary").notNull().default(false),
+    // 仅记录备用邮箱的选择。某项未指定时跟随当前主邮箱。
+    recovery: boolean("recovery").notNull().default(false),
+    notifications: boolean("notifications").notNull().default(false),
+    createdAt: time(),
+  },
+  (t) => [
+    index("ioa_email_owner").on(t.userId),
+    uniqueIndex("ioa_email_primary").on(t.userId).where(sql`${t.primary}`),
+    uniqueIndex("ioa_email_recovery").on(t.userId).where(sql`${t.recovery}`),
+    uniqueIndex("ioa_email_notifications").on(t.userId).where(sql`${t.notifications}`),
+    check(
+      "ioa_email_normalized",
+      sql`${t.email} = lower(${t.email}) and ${t.email} <> '' and ${t.email} !~ '[[:space:]]'`,
+    ),
+    check(
+      "ioa_email_secondary_only",
+      sql`not ${t.primary} or (not ${t.recovery} and not ${t.notifications})`,
+    ),
+    pgPolicy("ioa_email_read", { for: "select", using: sql`true` }),
+    pgPolicy("ioa_email_add", { for: "insert", withCheck: sql`not is_primary` }),
+    pgPolicy("ioa_email_update", {
+      for: "update",
+      using: sql`not is_primary`,
+      withCheck: sql`not is_primary`,
+    }),
+    pgPolicy("ioa_email_remove", { for: "delete", using: sql`not is_primary` }),
+  ],
+).enableRLS();
+
 // 管理权限只通过离线任务授予。
 export const operators = pgTable("ioa_operator", {
   userId: text("user_id").primaryKey(),

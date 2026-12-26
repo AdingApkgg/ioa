@@ -59,7 +59,7 @@ export function router(services: Services, origin: string) {
   app.use("*", async (c, next) => {
     if (
       c.req.method !== "POST" ||
-      !/\/(sign-in\/email|register\/confirm|recover\/reset|security\/(export|close|password|email-start)|external\/(start|unlink)|two-factor\/(enable|disable|generate-backup-codes)|passkey\/(verify-registration|delete-passkey))$/.test(
+      !/\/(sign-in\/email|register\/confirm|recover\/reset|security\/(export|close|password|email-start|alias-start|alias-remove|alias-settings)|external\/(start|unlink)|two-factor\/(enable|disable|generate-backup-codes)|passkey\/(verify-registration|delete-passkey))$/.test(
         c.req.path,
       )
     )

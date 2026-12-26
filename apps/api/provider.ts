@@ -7,16 +7,9 @@ import { quotaDefaults } from "../../packages/auth/catalog";
 import { signedParameters, validConsent } from "../../packages/auth/policy";
 import { hash, validRequest } from "../../packages/auth/review";
 import { origin, resource } from "../../packages/config";
-import {
-  apps,
-  developers,
-  holds,
-  quotas,
-  revisions,
-  testers,
-  usage,
-} from "../../packages/db/platform";
+import { apps, holds, quotas, revisions, testers, usage } from "../../packages/db/platform";
 import { oauthConsent, user } from "../../packages/db/schema";
+import { effectiveDevelopers } from "./developers";
 import { afterConsent, currentGrant } from "./management";
 import { count } from "./metrics";
 import { track } from "./traces";
@@ -30,12 +23,12 @@ export async function binding(clientId: string) {
     .select({
       app: apps,
       version: revisions,
-      publisher: developers.publisher,
+      publisher: effectiveDevelopers.publisher,
       perMinute: quotas.perMinute,
     })
     .from(revisions)
     .innerJoin(apps, eq(apps.id, revisions.appId))
-    .innerJoin(developers, eq(developers.userId, apps.userId))
+    .innerJoin(effectiveDevelopers, eq(effectiveDevelopers.userId, apps.userId))
     .leftJoin(
       quotas,
       and(
@@ -46,12 +39,7 @@ export async function binding(clientId: string) {
     )
     .leftJoin(holds, eq(holds.userId, apps.userId))
     .where(
-      and(
-        eq(revisions.clientId, clientId),
-        eq(revisions.status, "active"),
-        eq(developers.status, "approved"),
-        isNull(holds.userId),
-      ),
+      and(eq(revisions.clientId, clientId), eq(revisions.status, "active"), isNull(holds.userId)),
     );
   return row && !row.app.paused && !row.app.archivedAt ? row : null;
 }

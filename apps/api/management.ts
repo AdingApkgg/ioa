@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { resolveTxt } from "node:dns/promises";
 import { DEVICE_CODE_GRANT_TYPE } from "@better-auth/oauth-provider";
-import { and, desc, eq, getTableColumns, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { CompactEncrypt, compactDecrypt } from "jose";
 import { auth, db, machineReview, staffRole } from "../../packages/auth/auth";
 import { avatarPath } from "../../packages/auth/avatars";
 import { clientSecretDigest, newClientSecret } from "../../packages/auth/credentials";
 import { configuration, email, field, hash, Problem, proof } from "../../packages/auth/review";
-import { allowedAdmin, permissions } from "../../packages/auth/staff";
+import { allowedAdmin, developerPublisher, permissions } from "../../packages/auth/staff";
 import { demo, origin, required, resource } from "../../packages/config";
 import { publish } from "../../packages/db/hooks";
 import { record } from "../../packages/db/identity";
@@ -32,6 +32,7 @@ import {
   session,
   user,
 } from "../../packages/db/schema";
+import { effectiveDevelopers, ordinaryApplicant } from "./developers";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Account = typeof auth.$Infer.Session;
@@ -60,6 +61,17 @@ const challenge = (id: string, callback: string) => {
   return origin === demo ? null : { record: `_ioa.${hostname}`, value: proof(id, hostname) };
 };
 
+// 协作者起草后即便退出团队、再获审核权限，也不能审核自己编写的版本。
+function independentRevision(uid: string) {
+  return notInArray(
+    revisions.id,
+    db
+      .select({ id: events.target })
+      .from(events)
+      .where(and(eq(events.userId, uid), eq(events.action, "revision.draft"))),
+  );
+}
+
 export async function snapshot(account: Account, admin = false) {
   const uid = account.user.id;
   const role = await staffRole(uid);
@@ -70,8 +82,15 @@ export async function snapshot(account: Account, admin = false) {
     db
       .select()
       .from(developers)
-      .where(admin ? ne(developers.userId, uid) : eq(developers.userId, uid)),
-    db.select().from(apps).where(own).orderBy(desc(apps.createdAt)),
+      .where(
+        admin ? and(ne(developers.userId, uid), ordinaryApplicant) : eq(developers.userId, uid),
+      ),
+    db
+      .select({ ...getTableColumns(apps), publisher: effectiveDevelopers.publisher })
+      .from(apps)
+      .leftJoin(effectiveDevelopers, eq(effectiveDevelopers.userId, apps.userId))
+      .where(own)
+      .orderBy(desc(apps.createdAt)),
     db
       .select({ ...visible, perMinute: quotas.perMinute, quotaVersion: quotas.version })
       .from(revisions)
@@ -84,7 +103,7 @@ export async function snapshot(account: Account, admin = false) {
           eq(quotas.userId, apps.userId),
         ),
       )
-      .where(own)
+      .where(admin ? and(own, independentRevision(uid)) : own)
       .orderBy(desc(revisions.createdAt)),
     db
       .select({ appId: testers.appId, userId: testers.userId, email: user.email })
@@ -257,11 +276,10 @@ export async function develop(
 ) {
   const uid = account.user.id;
   return db.transaction(async (tx) => {
-    if (path === "apply") {
+    if (path === "apply")
       await tx.select({ id: user.id }).from(user).where(eq(user.id, uid)).for("update");
-      const role = await staffRole(uid, tx);
-      if (role && role !== "admin") denied();
-    }
+    const role = await staffRole(uid, tx);
+    if (path === "apply" && role) denied();
     const [profile] = await tx
       .select()
       .from(developers)
@@ -283,7 +301,8 @@ export async function develop(
       await log(tx, uid, uid, "apply");
       return { ok: true };
     }
-    if (profile?.status !== "approved") denied();
+    let publisher = developerPublisher(role, profile);
+    if (!publisher) denied();
     if (path === "apps") {
       const [app] = await tx
         .insert(apps)
@@ -298,19 +317,17 @@ export async function develop(
       .for("update");
     if (!app) missing();
     const owner = app.userId === uid;
-    let publisher = profile.publisher;
     if (!owner) {
       if (path !== "revisions") missing();
       const [editor] = await tx
-        .select({ publisher: developers.publisher })
+        .select({ publisher: effectiveDevelopers.publisher })
         .from(collaborators)
-        .innerJoin(developers, eq(developers.userId, app.userId))
+        .innerJoin(effectiveDevelopers, eq(effectiveDevelopers.userId, app.userId))
         .where(
           and(
             eq(collaborators.appId, app.id),
             eq(collaborators.userId, uid),
             eq(collaborators.role, "editor"),
-            eq(developers.status, "approved"),
           ),
         );
       if (!editor) missing();
@@ -326,7 +343,7 @@ export async function develop(
       await tx.update(apps).set({ archivedAt, paused: true, reason }).where(eq(apps.id, app.id));
       await log(tx, uid, app.id, "app.archive", reason);
       await record(tx, "app.archive", uid, app.id, "ok", requestId);
-      await notify(tx, account.user.email, `应用「${app.name}」已归档。测试和正式客户端均已停用。`);
+      await notify(tx, account.user.id, `应用「${app.name}」已归档。测试和正式客户端均已停用。`);
       return { archivedAt };
     }
     if (app.paused) denied();
@@ -444,7 +461,7 @@ export async function develop(
       await record(tx, "credential.rotate", uid, v.id, "ok", requestId);
       await notify(
         tx,
-        account.user.email,
+        account.user.id,
         "已轮换应用密钥，旧密钥已失效。如非本人操作，请立即暂停应用并检查登录设备。",
       );
       return { secret, credentialVersion };
@@ -491,6 +508,7 @@ export async function review(account: Account, headers: Headers, path: string, d
             eq(developers.submission, field(data.submission)),
             eq(developers.status, "pending"),
             ne(developers.userId, uid),
+            ordinaryApplicant,
           ),
         )
         .returning();
@@ -525,7 +543,13 @@ export async function review(account: Account, headers: Headers, path: string, d
     const [v] = await tx
       .select()
       .from(revisions)
-      .where(and(eq(revisions.id, field(data.id)), eq(revisions.appId, app.id)))
+      .where(
+        and(
+          eq(revisions.id, field(data.id)),
+          eq(revisions.appId, app.id),
+          independentRevision(uid),
+        ),
+      )
       .for("update");
     if (!v || v.digest !== data.digest || v.status !== "pending" || app.paused) conflict();
     if (approve) {

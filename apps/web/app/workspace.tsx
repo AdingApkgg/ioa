@@ -16,7 +16,7 @@ import { appIcons } from "../../../packages/auth/app-icons";
 import { avatarPath, avatars } from "../../../packages/auth/avatars";
 import { changeLabels, compareVersion } from "../../../packages/auth/changes";
 import { allowedScopes, machineScopes } from "../../../packages/auth/policy";
-import { labels, permissions } from "../../../packages/auth/staff";
+import { developerPublisher, labels, permissions } from "../../../packages/auth/staff";
 import type { teamOverview } from "../../api/team";
 import { AppMark, IconPicker } from "./components/app-icon";
 
@@ -632,7 +632,8 @@ function Decision({ path, values }: { path: string; values: Record<string, unkno
 }
 function Applications({ data, admin, team }: { data: Snapshot; admin: boolean; team?: Team }) {
   const profile = data.profiles[0];
-  if (!admin && profile?.status !== "approved")
+  const publisher = developerPublisher(data.role, profile);
+  if (!admin && !publisher)
     return (
       <section className="sheet narrow">
         <h2>
@@ -677,6 +678,9 @@ function Applications({ data, admin, team }: { data: Snapshot; admin: boolean; t
             <Plus />
             创建应用
           </h2>
+          {data.role === "admin" && (
+            <p>发布方为「{publisher}」。应用版本仍需由其他管理员或审核员审核。</p>
+          )}
           <Action path="developer/apps" title="创建应用">
             <Field name="name" title="应用名称" placeholder="授权时向用户显示的名称" />
           </Action>
@@ -691,11 +695,7 @@ function Applications({ data, admin, team }: { data: Snapshot; admin: boolean; t
               {app.name}
             </h2>
             <span className="pill">
-              {app.archivedAt
-                ? "已归档"
-                : app.paused
-                  ? "已暂停"
-                  : data.profiles.find((p) => p.userId === app.userId)?.publisher}
+              {app.archivedAt ? "已归档" : app.paused ? "已暂停" : app.publisher}
             </span>
           </div>
           {app.reason && <p>{app.reason}</p>}

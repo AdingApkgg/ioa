@@ -6,7 +6,7 @@ import { defaultPolicy, disposable, quotaHit } from "../../packages/auth/launch"
 import { email, field, hash, Problem } from "../../packages/auth/review";
 import { required } from "../../packages/config";
 import { enqueue } from "../../packages/db/mail";
-import { challenges, launchPolicy, outbox } from "../../packages/db/platform";
+import { challenges, emailAddresses, launchPolicy, outbox } from "../../packages/db/platform";
 import { user } from "../../packages/db/schema";
 import { policy, temporaryPause, challenge as verifyHuman } from "./launch";
 
@@ -113,7 +113,10 @@ export async function registration(
   const [challenge] = await db.delete(challenges).where(eq(challenges.address, key)).returning();
   if (!challenge || challenge.expires <= new Date() || challenge.digest !== digest(code))
     throw new Problem("invalid_code");
-  const [existing] = await db.select({ id: user.id }).from(user).where(eq(user.email, address));
+  const [existing] = await db
+    .select({ id: emailAddresses.userId })
+    .from(emailAddresses)
+    .where(eq(emailAddresses.email, address));
   if (existing) throw new Problem("already_registered", 409);
   const signup = await auth.api.signUpEmail({ body: { email: address, password, name } });
   await db.transaction(async (tx) => {

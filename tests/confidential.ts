@@ -47,7 +47,7 @@ export async function confidential(reviewerHeaders: Headers, ownerHeaders: Heade
   await review(reviewer, reviewerHeaders, "reviews", decision);
   const v = (await snapshot(reviewer, true)).versions.find((v) => v.id === production.id);
   assert(v?.clientId && !("envelope" in v));
-  await assert.rejects(develop(reviewer, "claim", production), error("forbidden"));
+  await assert.rejects(develop(reviewer, "claim", production), error("not_found"));
   const deliveries = await Promise.allSettled([
     develop(owner, "claim", production),
     develop(owner, "claim", production),

@@ -1,10 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { compareVersion } from "../../packages/auth/changes";
 import { alerts } from "../../packages/auth/health";
-import { allowedAdmin } from "../../packages/auth/staff";
+import { allowedAdmin, developerPublisher } from "../../packages/auth/staff";
 import { openApi } from "../../packages/sdk/contract";
 
 describe("P5", () => {
+  it("仅管理员可免申请，未获批的名称不会成为发布方", () => {
+    expect(developerPublisher("admin")).toBe("iOA");
+    expect(developerPublisher(null)).toBeNull();
+    for (const status of ["pending", "rejected", "approved"]) {
+      const profile = { status, publisher: "开发者主体" };
+      const approved = status === "approved";
+      expect(developerPublisher("admin", profile)).toBe(approved ? profile.publisher : "iOA");
+      expect(developerPublisher(null, profile)).toBe(approved ? profile.publisher : null);
+      for (const role of ["reviewer", "ops", "auditor"] as const)
+        expect(developerPublisher(role, profile)).toBeNull();
+    }
+  });
   it("后台默认拒绝且职责分离", () => {
     for (const role of [null, "admin", "reviewer", "ops", "auditor"] as const) {
       expect(allowedAdmin(role, "POST", "new")).toBe(false);

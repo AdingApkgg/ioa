@@ -118,7 +118,8 @@ export function platform(
       mailDisabled &&
       (area === "register" ||
         area === "recover" ||
-        (area === "security" && action.startsWith("email-")))
+        (area === "security" &&
+          (action.startsWith("email-") || ["alias-start", "alias-confirm"].includes(action))))
     )
       throw new Problem("mail_disabled", 403);
     if (area === "register" && ["send", "confirm"].includes(action))

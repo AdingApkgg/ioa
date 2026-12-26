@@ -11,7 +11,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { origin, required, resource } from "../config";
 import { record, revokeIdentity } from "../db/identity";
-import { enqueue, notify } from "../db/mail";
+import { enqueue, notify, recipient } from "../db/mail";
 import { holds, operators, revisions, staffRoles } from "../db/platform";
 import * as schema from "../db/schema";
 import { clientSecretDigest } from "./credentials";
@@ -112,7 +112,7 @@ export const auth = betterAuth({
           tx,
           "recover",
           {
-            to: user.email,
+            to: await recipient(tx, user.id, "recovery"),
             subject: "重设 iOA 密码",
             text: `请在 15 分钟内打开以下链接，若非本人操作请忽略。\n${origin}/recover#${encodeURIComponent(token)}`,
           },
@@ -124,7 +124,7 @@ export const auth = betterAuth({
       await db.transaction(async (tx) => {
         await revokeIdentity(tx, user.id);
         await record(tx, "password.reset", user.id);
-        await notify(tx, user.email, "已重设密码，并撤销原有会话和应用授权。");
+        await notify(tx, user.id, "已重设密码，并撤销原有会话和应用授权。");
       });
     },
   },

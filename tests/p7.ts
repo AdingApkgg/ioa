@@ -101,6 +101,109 @@ async function rejectedChanges(browser: Browser, mode: "incorrect" | "expired" |
   }
 }
 
+async function aliasTests(browser: Browser) {
+  // P7 的换绑回归已接近同源登录上限，等隔离环境原有窗口自然结束。
+  console.log("Waiting for the previous password login window before alias tests");
+  await Bun.sleep(61_000);
+  const p = await browser.newPage({ viewport: { width: 360, height: 820 } });
+  const visitor = await browser.newPage();
+  p.setDefaultTimeout(10000);
+  const email = "primary@example.com";
+  const alias = "alternate@example.com";
+  const password = randomBytes(20).toString("hex");
+  const overview = async () => (await p.request.get(`${origin}/api/v1/security`)).json();
+  const call = (action: string, data: object) => post(p, `v1/security/${action}`, data);
+  try {
+    await register(p, email, password);
+    const original = await identity(p);
+    const factors = await enroll(p, password);
+    await p.goto(`${origin}/security`);
+    const panel = p.locator("#aliases");
+    await panel.getByText("添加备用邮箱", { exact: true }).click();
+    await panel.getByLabel("备用邮箱地址").fill(alias.toUpperCase());
+    await panel.getByLabel("当前密码").fill(password);
+    const started = p.waitForResponse((r) => r.url().endsWith("/security/alias-start"));
+    await panel.getByRole("button", { name: "向两个邮箱发送验证码" }).click();
+    const res = await started;
+    assert.equal(res.status(), 200);
+    const { id } = await res.json();
+    const oldCode = await otp(email, "email-old");
+    const newCode = await otp(alias, "email-new");
+    const proof = { id, email: alias, oldCode, newCode };
+    assert.equal((await call("email-confirm", proof)).status(), 400);
+    await panel.getByLabel(/主邮箱验证码/).fill(oldCode);
+    await panel.getByLabel(/备用邮箱验证码/).fill(newCode);
+    await panel.getByRole("button", { name: "确认添加", exact: true }).click();
+    const remove = panel.getByRole("button", { name: "移除", exact: true });
+    await remove.waitFor();
+    assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    assert.equal((await call("alias-confirm", proof)).status(), 400);
+    const state = await overview();
+    assert.deepEqual(state.aliases, [alias]);
+    assert.equal((await identity(p)).email, email);
+    assert.equal((await post(visitor, "v1/register/send", { email: alias })).status(), 200);
+    const code = await otp(alias, "verify");
+    assert.equal(
+      (
+        await post(visitor, "v1/register/confirm", {
+          email: alias,
+          code,
+          password,
+          name: "Duplicate",
+        })
+      ).status(),
+      409,
+    );
+    const response = await login(visitor, alias.toUpperCase(), password);
+    assert.equal(state.aliasLogin, true);
+    assert.equal(state.recoveryEmail, email);
+    assert.equal(state.notificationEmail, email);
+    if (state.aliasLogin) {
+      assert.equal((await response.json()).twoFactorRedirect, true);
+      assert.equal(
+        (
+          await post(visitor, "auth/two-factor/verify-backup-code", {
+            code: factors.backupCodes[0],
+          })
+        ).status(),
+        200,
+      );
+      const linked = await identity(visitor);
+      assert(linked.id === original.id && linked.email === email && linked.emailVerified);
+    } else assert.equal(response.status(), 401);
+    await panel.locator('select[name="recoveryEmail"]').selectOption(alias);
+    await panel.locator('select[name="notificationEmail"]').selectOption(alias);
+    await panel.locator("#alias-settings-password").fill(password);
+    await panel.getByRole("button", { name: "保存收件设置", exact: true }).click();
+    await panel.getByText("已保存收件设置。", { exact: true }).waitFor();
+    const saved = await overview();
+    assert(saved.recoveryEmail === alias && saved.notificationEmail === alias);
+    await notice(alias, "已更新找回密码");
+    assert.equal((await post(p, "v1/recover/request", { email })).status(), 200);
+    const reset = (await inbox(alias, "recover")).split("#")[1]?.trim();
+    assert(reset);
+    await remove.click();
+    await panel.getByLabel("当前密码").fill(password);
+    await panel.getByRole("button", { name: "确认移除", exact: true }).click();
+    await remove.waitFor({ state: "detached" });
+    const resetState = await overview();
+    assert.deepEqual(resetState.aliases, []);
+    assert(resetState.recoveryEmail === email && resetState.notificationEmail === email);
+    assert.equal(
+      (await post(visitor, "v1/recover/reset", { token: reset, password })).status(),
+      400,
+    );
+    assert.equal((await identity(p)).id, original.id);
+    await visitor.context().clearCookies();
+    assert.equal((await login(visitor, alias, password)).status(), 401);
+    console.log(
+      "PASS email alias verification, purpose, replay, uniqueness, MFA, mobile UI and removal",
+    );
+  } finally {
+    await Promise.all([p.context().close(), visitor.context().close()]);
+  }
+}
+
 export async function accountTests(browser: Browser, oidc: OAuthTest) {
   // 与 P2 的 24 路并发登录使用同一来源，等待完整限流窗口，保留真实计数。
   console.log("P7 waiting for the previous login burst window");
@@ -260,6 +363,7 @@ export async function accountTests(browser: Browser, oidc: OAuthTest) {
     );
     for (const mode of ["incorrect", "expired", "taken"] as const)
       await rejectedChanges(browser, mode);
+    await aliasTests(browser);
   } finally {
     await Promise.all([p.close(), other.close(), pending.close()]);
   }

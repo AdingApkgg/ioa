@@ -622,6 +622,46 @@ try {
     const duplicate = await create("machine", ["app:read"]);
     await (await import("./p9")).analytics(owner, user, machine.client, duplicate.client);
   }
+  // operator-a 没有开发者资料。沿用本轮已验证会话，不给测试账号写入开发者资格。
+  await (await import("./p6")).waitForManagementWindow();
+  await admin.goto(`${origin}/developer`);
+  await admin.getByRole("button", { name: "创建应用" }).waitFor();
+  assert.equal(await admin.getByRole("heading", { name: "开发者申请" }).count(), 0);
+  assert.deepEqual((await get(admin, "me")).profiles, []);
+  const direct = await ok(admin, "developer/apps", { name: "管理员免申请演练" });
+  const candidate = await ok(
+    admin,
+    "developer/revisions",
+    draft(direct.id, "machine", ["app:read"]),
+  );
+  const values = { appId: direct.id, ...candidate };
+  await ok(admin, "developer/submit", values);
+  const ownQueue = await get(admin, "admin/reviews");
+  assert(!ownQueue.applications.some((a: { id: string }) => a.id === direct.id));
+  assert(!ownQueue.versions.some((v: { id: string }) => v.id === candidate.id));
+  for (const decision of ["approve", "reject"])
+    assert.equal(
+      (await post(admin, "admin/reviews", { ...values, decision, reason: "禁止自审" })).status(),
+      404,
+    );
+  await ok(owner, "admin/reviews", { ...values, decision: "approve", reason: "独立审核" });
+  const mine = await get(admin, "me");
+  assert.deepEqual(mine.profiles, []);
+  const live = mine.versions.find((v: { id: string }) => v.id === candidate.id);
+  assert(live?.clientId && live.status === "active");
+  const delivery = await ok(admin, "developer/claim", values);
+  const application = await createClient({
+    issuer,
+    clientId: live.clientId,
+    clientSecret: delivery.secret,
+  });
+  const issuedByAdmin = await application.machine(["app:read"]);
+  const summary = await application.read("app", issuedByAdmin.tokens.access_token);
+  assert.equal(summary.publisher, "iOA");
+  await application.revokeMachine(issuedByAdmin.tokens.access_token);
+  console.log(
+    "PASS admin direct creation, separate review and OAuth access without a developer row",
+  );
 } finally {
   await Promise.all(browser.contexts().map((c) => c.close()));
   await browser.close();
