@@ -1,4 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { registrationStatus } from "../lib/api";
+
+// 表单可以先接受本地输入，提交必须等配置和本次人机验证都就绪。
+export function useFormSettings() {
+  const [settings, load] = useState<Awaited<ReturnType<typeof registrationStatus>>>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [nonce, reset] = useState(0);
+  const [verified, setVerified] = useState(false);
+  const refreshChallenge = useCallback(() => {
+    setVerified(false);
+    reset((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    registrationStatus()
+      .then(load)
+      .catch(() => setLoadFailed(true));
+    function restored(event: PageTransitionEvent) {
+      if (event.persisted) refreshChallenge();
+    }
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, [refreshChallenge]);
+  const waiting = !settings || (!!settings.siteKey && !verified);
+  return { settings, loadFailed, nonce, waiting, setVerified, refreshChallenge };
+}
 
 type Widget = {
   render: (el: HTMLElement, settings: Record<string, unknown>) => string;

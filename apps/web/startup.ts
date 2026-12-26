@@ -6,16 +6,26 @@ const path = location.pathname.replace(/\/$/, "") || "/";
 const workspace = ["/account", "/security", "/developer", "/admin"].includes(path);
 const form = ["/login", "/register", "/recover"].includes(path);
 const key = workspace ? "/:section" : /^\/info\/[^/]+$/.test(path) ? "/info/:topic" : path;
-function hint(rel: string, href: string) {
+function hint(rel: string, href: string, low = false) {
   const link = document.createElement("link");
   link.rel = rel;
   link.href = href;
+  if (low) link.fetchPriority = "low";
   document.head.append(link);
 }
 const modules = IOA_MODULES;
-if (Object.hasOwn(modules, key)) {
-  for (const url of modules[key] ?? []) hint("modulepreload", url);
+const hinted = new Set<string>();
+function preload(route: string, low: boolean) {
+  if (!Object.hasOwn(modules, route)) return;
+  for (const url of modules[route] ?? []) {
+    if (hinted.has(url)) continue;
+    hinted.add(url);
+    hint("modulepreload", url, low);
+  }
 }
+preload(key, false);
+// 只接受构建清单中的路由名，不接受外部 URL。后续导航也复用当前文档的模块表。
+window.__ioaPreload = (route) => preload(route, true);
 if (form && IOA_PRODUCTION) hint("preconnect", "https://challenges.cloudflare.com");
 
 const pending = new Map<string, Promise<Response | null>>();

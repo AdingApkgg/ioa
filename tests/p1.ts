@@ -201,14 +201,17 @@ try {
   await admin.goto(`${origin}/admin`);
   await admin.waitForURL(`${origin}/login#admin`);
   const factorRequests: string[] = [];
+  let documents = 0;
   const monitor = (request: import("playwright").Request) => {
     const path = new URL(request.url()).pathname;
+    if (request.resourceType() === "document") documents++;
     if (path === "/mfa" || path.startsWith("/api/auth/two-factor/")) factorRequests.push(path);
   };
   admin.on("request", monitor);
   await button(admin, "使用通行密钥登录");
   await admin.waitForURL(`${origin}/admin`);
   await admin.getByText("当前没有待审核的开发者。").waitFor();
+  assert.equal(documents, 0, "passkey sign-in should not reload the document");
   assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 200);
   assert.deepEqual(factorRequests, []);
   console.log("PASS admin passkey enters dashboard without a second prompt");

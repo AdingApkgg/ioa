@@ -1,6 +1,7 @@
 import { ShieldCheck } from "lucide-react";
-import type { ReactNode } from "react";
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, useLocation } from "react-router";
+import { type ReactNode, useEffect } from "react";
+import { Link, Links, Meta, Outlet, Scripts, ScrollRestoration, useLocation } from "react-router";
+import { preparePublicLinks } from "./lib/initial";
 import "./style.css";
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -41,7 +42,10 @@ export function ErrorBoundary() {
   );
 }
 export default function Root() {
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
+  useEffect(() => {
+    if (!search && !hash) return preparePublicLinks(pathname);
+  }, [pathname, search, hash]);
   if (
     /^\/(status|account|security|developer(?:\/(?:debug|usage|playground))?|admin|docs|info\/[^/]+)\/?$/.test(
       pathname,
@@ -71,8 +75,9 @@ export default function Root() {
           </div>
           <footer>
             <ShieldCheck size={15} />
-            <a href="/status">服务状态</a> ·<a href="/info/privacy">隐私</a> ·{" "}
-            <a href="/info/terms">条款</a> · <a href="https://github.com/AdingApkgg/ioa">源码</a>
+            <Link to="/status">服务状态</Link> · <Link to="/info/privacy">隐私</Link> ·{" "}
+            <Link to="/info/terms">条款</Link> ·{" "}
+            <a href="https://github.com/AdingApkgg/ioa">源码</a>
             <span aria-hidden="true">·</span>
             {import.meta.env.VITE_IOA_PRODUCTION ? "账号安全" : "本地测试环境"}
           </footer>

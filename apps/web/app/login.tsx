@@ -1,42 +1,30 @@
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation } from "react-router";
-import { Challenge } from "./components/challenge";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { Challenge, useFormSettings } from "./components/challenge";
 import { useLanguage } from "./components/language";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { ApiError, post, registrationStatus, socialLabels, socialProviders } from "./lib/api";
+import { ApiError, post, socialLabels, socialProviders } from "./lib/api";
 import { keyLogin } from "./lib/factors";
+import { prepareWorkspace } from "./lib/initial";
 import { afterLogin, session, submit } from "./lib/session";
 
 export default function Login() {
   const { t, toggle } = useLanguage();
   const { search, hash } = useLocation();
-  const [nonce, reset] = useState(0);
-  const [verified, setVerified] = useState(false);
+  const navigate = useNavigate();
+  const { settings, loadFailed, nonce, waiting, setVerified, refreshChallenge } = useFormSettings();
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [signedIn, setSignedIn] = useState<boolean>();
-  const [settings, load] = useState<Awaited<ReturnType<typeof registrationStatus>>>();
-  const [loadFailed, setLoadFailed] = useState(false);
-  const waiting = !settings || (!!settings.siteKey && !verified);
-  const refreshChallenge = useCallback(() => {
-    setVerified(false);
-    reset((n) => n + 1);
-  }, []);
   useEffect(() => {
-    registrationStatus()
-      .then(load)
-      .catch(() => setLoadFailed(true));
-    // 从外部授权返回时，浏览器可能连同已消费的令牌和提交状态一起恢复页面。
     function restored(event: PageTransitionEvent) {
-      if (!event.persisted) return;
-      setBusy(false);
-      refreshChallenge();
+      if (event.persisted) setBusy(false);
     }
     window.addEventListener("pageshow", restored);
     return () => window.removeEventListener("pageshow", restored);
-  }, [refreshChallenge]);
+  }, []);
   useEffect(() => {
     // 带授权请求的登录页由原 OAuth 流程决定是否需要重新登录。
     if (search) return;
@@ -217,6 +205,7 @@ export default function Login() {
                       setBusy(false);
                       return;
                     }
+                    prepareWorkspace();
                     const { url } = await post("social/start", { provider, challenge });
                     location.assign(url);
                   } catch (err) {
@@ -246,7 +235,10 @@ export default function Login() {
         onClick={async () => {
           setBusy(true);
           try {
+            prepareWorkspace();
             await keyLogin();
+            if (location.search) window.location.assign(`/consent${location.search}`);
+            else await navigate(afterLogin("/account"), { replace: true });
           } catch {
             setMessage("未完成通行密钥验证，可使用密码登录。");
             setBusy(false);
@@ -256,10 +248,22 @@ export default function Login() {
         {t("使用通行密钥登录", "Sign in with a passkey")}
       </Button>
       <div className="flex justify-between">
-        <Link className="sub-link" to="/recover">
+        <Link
+          className="sub-link"
+          to="/recover"
+          state={!search && settings?.mailAvailable ? "email-draft" : null}
+        >
           {t("忘记密码", "Forgot password")}
         </Link>
-        <Link className="sub-link" to={`/register${search}`}>
+        <Link
+          className="sub-link"
+          to={`/register${search}`}
+          state={
+            !search && settings?.mailAvailable && (settings.open || settings.invitations)
+              ? "email-draft"
+              : null
+          }
+        >
           {t("注册账号", "Create account")}
         </Link>
       </div>

@@ -2,6 +2,121 @@ import { strict as assert } from "node:assert";
 import type { Browser } from "playwright";
 import { origin } from "../packages/config";
 
+// 公开配置和静态模块可以提前加载。会话必须在激活页面后重查，不能提前登录或验证。
+export async function checkPublicNavigation(browser: Browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 830 } });
+  const session = "/api/auth/get-session";
+  const registration = "/api/v1/registration";
+  const calls: string[] = [];
+  let documents = 0;
+  try {
+    page.setDefaultTimeout(10000);
+    await page.context().addCookies([{ name: "probe", value: "1", url: origin }]);
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.resourceType() === "document") documents++;
+      if (path.startsWith("/api/")) calls.push(`${request.method()} ${path}`);
+    });
+    await page.route("**/api/v1/registration", (route) =>
+      route.fulfill({
+        json: { open: false, invitations: true, github: true, mailAvailable: true },
+      }),
+    );
+    await page.goto(origin);
+    const login = page.locator('a[href="/login"]').first();
+    const loading = page.waitForRequest(origin + registration);
+    await login.hover();
+    const headers = await (await loading).allHeaders();
+    assert.equal(headers.cookie, undefined);
+    assert.equal(headers.referer, undefined);
+    assert.deepEqual(calls, [`GET ${session}`, `GET ${registration}`]);
+    await page
+      .locator('link[rel="modulepreload"][href^="/assets/login-"]')
+      .first()
+      .waitFor({ state: "attached" });
+    await login.click();
+    await page.locator(".social-options button").first().waitFor();
+    assert.deepEqual(calls, [`GET ${session}`, `GET ${registration}`, `GET ${session}`]);
+    const recover = page.locator('a[href="/recover"]');
+    const prepared = page.waitForResponse(origin + registration);
+    await recover.focus();
+    await prepared;
+    await recover.press("Enter");
+    await page.locator("#value").waitFor();
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3], `GET ${registration}`);
+    await page.locator('footer a[href="/info/privacy"]').click();
+    await page.locator("section.sheet").waitFor();
+    assert.equal(documents, 1);
+    assert(calls.every((value) => value === `GET ${session}` || value === `GET ${registration}`));
+
+    // 未消费的请求不跨页面生命周期。节省流量时点击照常按需请求。
+    await page.goto(origin);
+    const unused = page.waitForResponse(origin + registration);
+    await login.focus();
+    await unused;
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      Object.defineProperty(navigator, "connection", { value: { saveData: true } });
+    });
+    const before = calls.length;
+    await page.locator('a[href="/docs"]').first().focus();
+    await login.focus();
+    assert.equal(calls.length, before);
+    const active = page.waitForRequest(origin + registration);
+    await login.press("Enter");
+    await page.locator(".social-options button").first().waitFor();
+    assert.match((await (await active).allHeaders()).cookie ?? "", /probe=1/);
+    assert.equal(calls.length, before + 2);
+    await page.route("**/api/v1/*/*", (route) => route.abort());
+    for (const path of ["recover", "register"]) {
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      await page.route(
+        "**/api/v1/registration",
+        async (route) => {
+          await gate;
+          return route.fulfill({ json: { open: false, mailAvailable: true, invitations: false } });
+        },
+        { times: 1 },
+      );
+      const email = page.locator("input[type=email]");
+      const submit = page.locator("button[type=submit]");
+      try {
+        await page.locator(`a[href="/${path}"]`).click();
+        await page
+          .getByRole("heading", { name: path === "recover" ? "找回密码" : "创建 iOA 账号" })
+          .waitFor();
+        await email.fill("draft@example.test");
+        assert(await submit.isDisabled());
+        await page.locator("form").evaluate((form) => (form as HTMLFormElement).requestSubmit());
+      } finally {
+        resume();
+      }
+      if (path === "recover") {
+        await page.locator("button[type=submit]:enabled").waitFor();
+        assert.equal(await email.inputValue(), "draft@example.test");
+        await page.locator('a[href="/login"]').click();
+        await page.locator(".social-options button").first().waitFor();
+      } else {
+        await page.getByRole("heading", { name: "注册尚未开放" }).waitFor();
+        assert.equal(await email.count(), 0);
+      }
+    }
+    assert(!calls.some((c) => c.startsWith("POST ")));
+    console.log(
+      "PASS early input with disabled submission, retained draft, paused invitations and zero posts",
+    );
+    console.log(
+      "PASS public navigation, anonymous single-use hints, fresh session, pagehide and data saver",
+    );
+  } finally {
+    await page.context().close();
+  }
+}
+
 // 暂停入口脚本，确认浏览器不用等 React 执行就能请求登录数据和当前路由。
 export async function checkInitialLoad(browser: Browser) {
   const page = await browser.newPage();

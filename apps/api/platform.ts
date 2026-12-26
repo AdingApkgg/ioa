@@ -4,7 +4,7 @@ import { auth } from "../../packages/auth/auth";
 import { email, hash, Problem } from "../../packages/auth/review";
 import { isSocialProvider } from "../../packages/auth/social";
 import { permissions } from "../../packages/auth/staff";
-import { origin as base, mailDisabled, origin } from "../../packages/config";
+import { origin as base, mailDisabled, origin, production } from "../../packages/config";
 import { deviceDecision } from "./device";
 import { externalAction, finishLink, links } from "./external";
 import { decideReport, myReports, reportQueue, setQuota, submitReport } from "./governance";
@@ -144,9 +144,15 @@ export function platform(
     const { user } = await account(c.req.raw);
     return c.json(await usage(user.id, new URL(c.req.url).searchParams));
   });
-  app.get("/registration", async (c) =>
-    c.json({ ...(await registrationFlags(cache)), mailAvailable: !mailDisabled, ...settings }),
-  );
+  app.get("/registration", async (c) => {
+    if (production && settings.siteKey && c.req.header("Sec-Fetch-Site") === "same-origin")
+      Bun.dns.prefetch("challenges.cloudflare.com");
+    return c.json({
+      ...(await registrationFlags(cache)),
+      mailAvailable: !mailDisabled,
+      ...settings,
+    });
+  });
   app.get("/status", async (c) => c.json(await statusSnapshot(cache)));
   app.post("/:area/:action", async (c) => {
     const { area, action } = c.req.param();

@@ -1,5 +1,4 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import { afterLogin } from "./session";
 export async function factor(path: string, data?: Record<string, unknown>) {
   const r = await fetch(`/api/auth/${path}`, {
     method: data ? "POST" : "GET",
@@ -26,7 +25,4 @@ export async function keyLogin() {
   const optionsJSON = await factor("passkey/generate-authenticate-options");
   const response = await startAuthentication({ optionsJSON });
   await factor("passkey/verify-authentication", { response });
-  window.location.assign(
-    window.location.search ? `/consent${window.location.search}` : afterLogin("/account"),
-  );
 }

@@ -122,6 +122,16 @@ export async function startSocial(
     secure: production,
     maxAge: 300,
   });
+  // 已确认用户要去的提供方。等待授权期间只预解析固定主机并准备公开密钥，
+  // 不发送身份、令牌或授权码。回调仍由 jose 按原规则校验并处理密钥轮换。
+  if (production) {
+    Bun.dns.prefetch(new URL(o.token).hostname);
+    if (o.provider === "github") Bun.dns.prefetch("api.github.com");
+  }
+  if (o.provider === "google" || o.provider === "telegram") {
+    const jwks = keys[o.provider];
+    if (!jwks.fresh && !jwks.reloading) void jwks.reload().catch(() => {});
+  }
   return c.json({ url: `${o.authorize}?${params.toString()}` });
 }
 

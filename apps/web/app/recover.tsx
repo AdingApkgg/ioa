@@ -1,16 +1,16 @@
 import { useState } from "react";
-import { Link, useLoaderData } from "react-router";
-import { Challenge } from "./components/challenge";
+import { Link, useLocation } from "react-router";
+import { Challenge, useFormSettings } from "./components/challenge";
 import { useLanguage } from "./components/language";
 
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { post, registrationStatus } from "./lib/api";
-export const clientLoader = registrationStatus;
+import { post } from "./lib/api";
 
 export default function Recover() {
   const { t, toggle } = useLanguage();
-  const { mailAvailable, siteKey } = useLoaderData<typeof clientLoader>();
+  const { settings, loadFailed, nonce, waiting, setVerified, refreshChallenge } = useFormSettings();
+  const { search, hash, state } = useLocation();
   const [token] = useState(() =>
     typeof window === "undefined"
       ? ""
@@ -19,10 +19,12 @@ export default function Recover() {
         : "",
   );
   const [error, setError] = useState("");
-  const [nonce, reset] = useState(0);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  if (!mailAvailable)
+  if (loadFailed) throw new Error("读取失败");
+  if (!settings && (state !== "email-draft" || search || hash || token))
+    return <p role="status">{t("正在检查邮件服务…", "Checking mail service…")}</p>;
+  if (settings && !settings.mailAvailable)
     return (
       <>
         {toggle}
@@ -62,16 +64,17 @@ export default function Recover() {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (busy) return;
+            if (busy || !settings || (!token && waiting)) return;
+            const fields = Object.fromEntries(new FormData(e.currentTarget));
+            if (!token && settings.siteKey && !fields.challenge) return;
             setBusy(true);
             setError("");
             try {
-              const fields = Object.fromEntries(new FormData(e.currentTarget));
               await post(token ? "recover/reset" : "recover/request", { ...fields, token });
               setDone(true);
               if (token) history.replaceState(null, "", "/recover");
             } catch (e) {
-              reset((v) => v + 1);
+              refreshChallenge();
               setError((e as Error).message);
             } finally {
               setBusy(false);
@@ -88,9 +91,20 @@ export default function Recover() {
             minLength={token ? 12 : undefined}
             placeholder={token ? "至少 12 个字符" : "name@example.com"}
           />
-          {!token && <Challenge key={nonce} siteKey={siteKey} action="recover" />}
+          {!token && (
+            <Challenge
+              key={nonce}
+              siteKey={settings?.siteKey}
+              action="recover"
+              onReadyChange={setVerified}
+            />
+          )}
           {error && <p role="alert">{error}</p>}
-          <Button type="submit" disabled={busy} className="mt-6">
+          <Button
+            type="submit"
+            disabled={busy || !settings || (!token && waiting)}
+            className="mt-6"
+          >
             {token ? t("更新密码", "Update password") : t("发送重设链接", "Send reset link")}
           </Button>
         </form>

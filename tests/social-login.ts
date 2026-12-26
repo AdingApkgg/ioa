@@ -4,7 +4,7 @@ import { socialLabels } from "../apps/web/app/lib/api";
 import { type SocialProvider, socialIssuers } from "../packages/auth/social";
 import { localOrigin, origin, production, required } from "../packages/config";
 import { compose, enroll } from "./helpers";
-import { checkInitialLoad } from "./login-challenge";
+import { checkInitialLoad, checkPublicNavigation } from "./login-challenge";
 
 // 只运行在一次性的 P3 栈。所有第三方身份都由本地 peer 提供。
 assert(!production && /^ioap0[a-f0-9]{10}$/.test(required("COMPOSE_PROJECT_NAME")));
@@ -67,6 +67,7 @@ type Event = {
 
 try {
   await checkInitialLoad(browser);
+  await checkPublicNavigation(browser);
   const owner = await freshPage();
   const flags = await get(owner, "/api/v1/registration");
   assert.equal(flags.mode, "invite");
