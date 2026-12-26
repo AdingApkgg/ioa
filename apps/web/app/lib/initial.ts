@@ -16,8 +16,9 @@ const pages = new Set([
   "/info/changelog",
 ]);
 const flags = "/api/v1/registration";
+const homeLinks = ["/login", "/docs"];
 const neighbors = new Map([
-  ["/", ["/login", "/docs", "/info/:topic"]],
+  ["/", [...homeLinks, "/info/:topic"]],
   ["/login", ["/recover", "/register"]],
   ["/register", ["/login"]],
   ["/recover", ["/login"]],
@@ -51,6 +52,12 @@ function allowed() {
     !connection?.saveData &&
     !connection?.effectiveType?.endsWith("2g")
   );
+}
+
+// 首页要等待会话才能显示入口。在此期间只加载静态模块，不访问目标页接口。
+export function prepareHome() {
+  if (location.pathname !== "/" || location.search || location.hash || !allowed()) return;
+  for (const route of homeLinks) window.__ioaPreload?.(route);
 }
 
 // 已点击登录时让账号中心的静态模块与本人验证并行。资料仍等登录成功后读取。

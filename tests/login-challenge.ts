@@ -2,8 +2,59 @@ import { strict as assert } from "node:assert";
 import type { Browser } from "playwright";
 import { origin } from "../packages/config";
 
+// 暂停首页的会话响应，确保登录脚本能先到，又不提前读取登录配置或用户资料。
+async function checkHomeHints(
+  browser: Browser,
+  suffix: string,
+  connection?: { saveData: boolean; effectiveType: string },
+) {
+  const page = await browser.newPage();
+  const calls: string[] = [];
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  try {
+    page.setDefaultTimeout(10000);
+    if (connection) {
+      await page.addInitScript((value) => {
+        Object.defineProperty(navigator, "connection", { value });
+      }, connection);
+    }
+    page.on("request", (req) => {
+      const path = new URL(req.url()).pathname;
+      if (path.startsWith("/api/")) calls.push(`${req.method()} ${path}`);
+    });
+    await page.route("**/api/auth/get-session", async (route) => {
+      await gate;
+      await route.fulfill({ body: "null", contentType: "application/json" });
+    });
+    await page.goto(`${origin}/${suffix}`);
+    const hint = page.locator('link[rel="modulepreload"][href^="/assets/login-"]');
+    const expected = !suffix && !connection;
+    assert.equal(await hint.count(), expected ? 1 : 0);
+    if (expected) assert.equal(await hint.getAttribute("fetchpriority"), "low");
+    assert.equal(await page.locator('a[href="/login"]').count(), 0);
+    assert.deepEqual(calls, ["GET /api/auth/get-session"]);
+    resume();
+    await page.locator('a[href="/login"]').first().waitFor();
+    assert.deepEqual(calls, ["GET /api/auth/get-session"]);
+  } finally {
+    resume();
+    await page.context().close();
+  }
+}
+
 // 公开配置和静态模块可以提前加载。会话必须在激活页面后重查，不能提前登录或验证。
 export async function checkPublicNavigation(browser: Browser) {
+  await checkHomeHints(browser, "");
+  await checkHomeHints(browser, "?prompt=login");
+  await checkHomeHints(browser, "#admin");
+  await checkHomeHints(browser, "", { saveData: true, effectiveType: "4g" });
+  await checkHomeHints(browser, "", { saveData: false, effectiveType: "slow-2g" });
+  console.log(
+    "PASS homepage hints during session wait, no query, fragment, data saver or 2G hints",
+  );
   const page = await browser.newPage({ viewport: { width: 390, height: 830 } });
   const session = "/api/auth/get-session";
   const registration = "/api/v1/registration";
