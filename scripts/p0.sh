@@ -4,6 +4,8 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 unset IOA_P5 IOA_P6 IOA_P7 IOA_P8 IOA_P9
+suite=${1:-p0}
+if [[ "$suite" == social ]]; then set -- p3; fi
 if [[ ${1:-} == p9 ]];then
   export IOA_P9=1
   mkdir -p .p9
@@ -108,6 +110,11 @@ compose up -d --wait api web worker
 compose exec -T web caddy validate --config /etc/caddy/Caddyfile
 compose exec -T api bun -e 'if ((await Bun.file("/proc/1/comm").text()).trim() !== "bun") process.exit(1);console.log("api PID 1: bun",Bun.version)'
 if [[ "${1:-p0}" == p3 || "${1:-p0}" == p4 ]]; then
+  if [[ "$suite" == social ]]; then
+    compose up -d --wait peer
+    timeout -k 15 260 bun tests/social-login.ts
+    exit 0
+  fi
   timeout 45 bun run build:sdk
   sdk_test=$(mktemp -d "$PWD/.p3/client-XXXXXXXX")
   mkdir -p "$sdk_test/node_modules/@ioa/sdk"

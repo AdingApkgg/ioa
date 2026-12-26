@@ -35,6 +35,7 @@
     "test:p4": "bash scripts/p0.sh p4",
     "p3": "bun run p2 && bash scripts/p0.sh p3",
     "test:p3": "bash scripts/p0.sh p3",
+    "test:social": "bash scripts/p0.sh social",
     "p2": "bash scripts/p0.sh p2",
     "bench": "bash scripts/p0.sh bench",
     "ramp": "bash scripts/p0.sh ramp",
