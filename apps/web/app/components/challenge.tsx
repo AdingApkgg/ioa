@@ -17,7 +17,10 @@ function widget() {
     s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     s.async = true;
     s.onload = () => (window.turnstile ? ok(window.turnstile) : fail());
-    s.onerror = () => fail();
+    s.onerror = () => {
+      loader = undefined;
+      fail();
+    };
     document.head.append(s);
   });
   return loader;
@@ -25,9 +28,11 @@ function widget() {
 export function Challenge({
   siteKey,
   action,
+  onReadyChange,
 }: {
   siteKey?: string;
   action: "register" | "recover" | "login";
+  onReadyChange?: (ready: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [token, setToken] = useState("");
@@ -36,6 +41,12 @@ export function Challenge({
     if (!siteKey) return;
     let mounted = true,
       id: string | undefined;
+    function change(value: string, error = false) {
+      if (!mounted) return;
+      setToken(value);
+      setFailed(error);
+      onReadyChange?.(!!value);
+    }
     widget()
       .then((api) => {
         if (mounted && ref.current)
@@ -45,25 +56,21 @@ export function Challenge({
             size: "flexible",
             theme: "auto",
             "response-field": false,
-            callback: (x: string) => {
-              setToken(x);
-              setFailed(false);
-            },
-            "expired-callback": () => setToken(""),
-            "error-callback": () => {
-              setFailed(true);
-              setToken("");
-            },
+            callback: (value: string) => change(value),
+            "expired-callback": () => change(""),
+            "timeout-callback": () => change(""),
+            "error-callback": () => change("", true),
+            "unsupported-callback": () => change("", true),
           });
       })
       .catch(() => {
-        if (mounted) setFailed(true);
+        change("", true);
       });
     return () => {
       mounted = false;
       if (id) window.turnstile?.remove(id);
     };
-  }, [siteKey, action]);
+  }, [siteKey, action, onReadyChange]);
   if (!siteKey) return null;
   return (
     <>

@@ -1,5 +1,5 @@
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { Challenge } from "./components/challenge";
 import { useLanguage } from "./components/language";
@@ -13,15 +13,30 @@ export default function Login() {
   const { t, toggle } = useLanguage();
   const { search, hash } = useLocation();
   const [nonce, reset] = useState(0);
+  const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [signedIn, setSignedIn] = useState<boolean>();
   const [settings, load] = useState<Awaited<ReturnType<typeof registrationStatus>>>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const waiting = !settings || (!!settings.siteKey && !verified);
+  const refreshChallenge = useCallback(() => {
+    setVerified(false);
+    reset((n) => n + 1);
+  }, []);
   useEffect(() => {
     registrationStatus()
       .then(load)
-      .catch(() => {});
-  }, []);
+      .catch(() => setLoadFailed(true));
+    // 从外部授权返回时，浏览器可能连同已消费的令牌和提交状态一起恢复页面。
+    function restored(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      setBusy(false);
+      refreshChallenge();
+    }
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, [refreshChallenge]);
   useEffect(() => {
     // 带授权请求的登录页由原 OAuth 流程决定是否需要重新登录。
     if (search) return;
@@ -103,10 +118,11 @@ export default function Login() {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (busy) return;
+          if (busy || waiting) return;
+          const fields = new FormData(e.currentTarget);
+          if (settings?.siteKey && !fields.get("challenge")) return;
           setBusy(true);
           setMessage("");
-          const fields = new FormData(e.currentTarget);
           const query = window.location.search.slice(1);
           try {
             await submit("sign-in/email", {
@@ -116,7 +132,7 @@ export default function Login() {
               ...(query ? { oauth_query: query } : {}),
             });
           } catch (err) {
-            reset((v) => v + 1);
+            refreshChallenge();
             setMessage(err instanceof Error ? err.message : "请检查网络后重试。");
             setBusy(false);
           }
@@ -150,10 +166,27 @@ export default function Login() {
             {reveal ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
         </div>
-        <Challenge key={nonce} siteKey={settings?.siteKey} action="login" />
+        <Challenge
+          key={nonce}
+          siteKey={settings?.siteKey}
+          action="login"
+          onReadyChange={setVerified}
+        />
+        {loadFailed && (
+          <p role="alert">
+            {t(
+              "登录配置加载失败，请刷新后重试。",
+              "Could not load sign-in settings. Please refresh.",
+            )}
+          </p>
+        )}
         {message && <p role="alert">{message}</p>}
-        <Button className="mt-7" type="submit" disabled={busy}>
-          {busy ? t("正在登录…", "Signing in…") : t("登录并继续", "Sign in")}{" "}
+        <Button className="mt-7" type="submit" disabled={busy || waiting}>
+          {busy
+            ? t("正在登录…", "Signing in…")
+            : waiting && !loadFailed
+              ? t("等待安全验证…", "Waiting for verification…")
+              : t("登录并继续", "Sign in")}{" "}
           <ArrowRight size={18} />
         </Button>
         {providers.length > 0 && (
@@ -164,10 +197,10 @@ export default function Login() {
                 type="button"
                 variant="outline"
                 className="px-2 text-sm"
-                disabled={busy}
+                disabled={busy || waiting}
                 onClick={async (e) => {
                   const form = e.currentTarget.closest("form");
-                  if (!form || busy) return;
+                  if (!form || busy || waiting) return;
                   setBusy(true);
                   setMessage("");
                   try {
@@ -177,10 +210,13 @@ export default function Login() {
                       setBusy(false);
                       return;
                     }
-                    const { url } = await post("social/start", {
-                      provider,
-                      challenge: new FormData(form).get("challenge"),
-                    });
+                    // 查询会话期间验证也可能过期。再次读取当前表单，禁止提交空令牌。
+                    const challenge = new FormData(form).get("challenge");
+                    if (!form.isConnected || (settings?.siteKey && !challenge)) {
+                      setBusy(false);
+                      return;
+                    }
+                    const { url } = await post("social/start", { provider, challenge });
                     location.assign(url);
                   } catch (err) {
                     if (err instanceof ApiError && err.code === "already_signed_in") {
@@ -188,7 +224,7 @@ export default function Login() {
                       setBusy(false);
                       return;
                     }
-                    reset((n) => n + 1);
+                    refreshChallenge();
                     setMessage(
                       err instanceof Error ? err.message : t("登录失败", "Sign-in failed"),
                     );

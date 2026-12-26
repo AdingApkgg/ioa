@@ -1,6 +1,7 @@
 import type { RedisClient } from "bun";
 import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { auth, db, operator, staffRole } from "../../packages/auth/auth";
+import { readLoginFailure } from "../../packages/auth/login-failure";
 import { email, field, hash, Problem } from "../../packages/auth/review";
 import { socialProviderForIssuer } from "../../packages/auth/social";
 import { allowedAdmin, permissions, type StaffRole } from "../../packages/auth/staff";
@@ -23,6 +24,7 @@ import { myReports } from "./governance";
 import { serviceHealth } from "./health";
 import { challenge, policy, temporaryPause } from "./launch";
 import { factorAuditId, recordLinkedLogin } from "./login-audit";
+import { noteLogin } from "./login-failure";
 import { budgets, quality } from "./mail-quality";
 import { snapshot } from "./management";
 import { teamOverview } from "./team";
@@ -91,6 +93,7 @@ export function secureAuth(
     )
       return deny();
     if (login) {
+      const original = req;
       // 仅归一化密码登录标识。主邮箱、找回路径、OIDC 声明和 MFA 均由原账号决定。
       if (typeof input.email === "string" && input.email.length <= 254) {
         const address = input.email.trim().toLowerCase();
@@ -118,7 +121,7 @@ export function secureAuth(
         }
       } else return Response.json({ error: "invalid_input" }, { status: 400 });
       try {
-        await challenge(req.headers.get("X-IOA-Challenge"), "login");
+        await challenge(req.headers.get("X-IOA-Challenge"), "login", original);
       } catch (e) {
         if (e instanceof Problem) return Response.json({ error: e.message }, { status: e.status });
         throw e;
@@ -129,12 +132,15 @@ export function secureAuth(
     const previous = intent || consent ? await auth.api.getSession({ headers: req.headers }) : null;
     // 已有会话在安全设置中验证动态码时，不能消费其他标签页的登录归属。
     const factorLogin = verify && !previous;
+    if (verify && previous) noteLogin(req, { stepUp: true });
     let challengeId: string | undefined;
     if (factorLogin) {
       const name = (await auth.$context).createAuthCookie("two_factor").name;
       try {
         challengeId = factorAuditId(req.headers.get("cookie") ?? "", name);
+        noteLogin(req, { challengeId });
       } catch {
+        noteLogin(req, { reason: "factor_session" });
         return deny();
       }
     }
@@ -154,7 +160,9 @@ export function secureAuth(
     const requestId = req.headers.get("x-request-id") ?? crypto.randomUUID();
     const res = await handler(req);
     if (!res.ok) {
-      await record(db, path, previous?.user.id, undefined, "denied", requestId);
+      // 登录类拒绝统一在网关写入一次，包含提前返回且未进入插件的请求。
+      if (!login && !factorLogin && !passLogin && path !== "/passkey/generate-authenticate-options")
+        await record(db, path, previous?.user.id, undefined, "denied", requestId);
       return res;
     }
     if (req.method !== "POST") return res;
@@ -246,7 +254,13 @@ export async function securityOverview(cache: RedisClient, current: Current) {
         .groupBy(audit.target)
     : [];
   const activity = await db
-    .select({ action: audit.action, at: audit.createdAt, issuer: externalLinks.issuer })
+    .select({
+      action: audit.action,
+      at: audit.createdAt,
+      issuer: externalLinks.issuer,
+      result: audit.result,
+      target: audit.target,
+    })
     .from(audit)
     .leftJoin(externalLinks, auditIdentity)
     .where(eq(audit.actor, uid))
@@ -271,11 +285,16 @@ export async function securityOverview(cache: RedisClient, current: Current) {
       createdAt: k.createdAt,
       lastUsed: lastUses.find((a) => a.target === hash(k.credential))?.at,
     })),
-    activity: activity.map(({ action, at, issuer }) => ({
-      action,
-      at,
-      provider: socialProviderForIssuer(issuer),
-    })),
+    activity: activity.map(({ action, at, issuer, target, result }) => {
+      const failure = readLoginFailure(action, target);
+      return {
+        action,
+        at,
+        result,
+        step: failure?.step,
+        provider: failure?.provider ?? socialProviderForIssuer(issuer),
+      };
+    }),
   };
 }
 export async function privateAction(
@@ -363,10 +382,15 @@ export async function operations(role: StaffRole, cache: RedisClient) {
         .orderBy(desc(audit.createdAt), desc(audit.action))
         .limit(60)
         .then((rows) =>
-          rows.map(({ issuer, ...event }) => ({
-            ...event,
-            provider: socialProviderForIssuer(issuer),
-          })),
+          rows.map(({ issuer, ...event }) => {
+            const failure = readLoginFailure(event.action, event.target);
+            return {
+              ...event,
+              target: failure ? (failure.callback ?? null) : event.target,
+              provider: failure?.provider ?? socialProviderForIssuer(issuer),
+              failure,
+            };
+          }),
         )
     : [];
   const history = can.audit

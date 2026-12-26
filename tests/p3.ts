@@ -8,6 +8,7 @@ const { createClient, verifyEvent }: typeof import("../packages/sdk/index") = aw
 
 import { community } from "./astrodx";
 import { compose, enroll, totp } from "./helpers";
+import { checkLoginChallenge } from "./login-challenge";
 import { diagnostics } from "./p4";
 import { platformTests, webRotation } from "./p5";
 
@@ -77,19 +78,86 @@ const token = async (params: Record<string, string>, path = "/oauth2/token") => 
 const call = (path: string, access: string, method = "GET") =>
   fetch(resource + path, { method, headers: { Authorization: `Bearer ${access}` } });
 try {
+  await checkLoginChallenge(browser);
   const admin = await login("operator-a", required("REVIEW_PASSWORD"));
   const owner = await login("operator-b", required("WEB_OWNER_PASSWORD"));
   const user = await login("traveler", required("DEMO_PASSWORD"), false);
   const conflict = await post(user, "social/start", { provider: "github" });
   assert.equal(conflict.status(), 409);
   assert.equal((await conflict.json()).error, "already_signed_in");
+  const failure = async (
+    requestId: string | undefined,
+    reason: string,
+    status: number,
+    action = "identity.login.failed",
+  ) => {
+    assert(requestId);
+    const matches = (await get(admin, "admin/operations")).recent.filter(
+      (row: Entry) => row.requestId === requestId,
+    );
+    assert.equal(matches.length, 1, `expected one audit for ${reason}`);
+    const [event] = matches;
+    assert.equal(event.action, action);
+    assert.equal(event.result, "denied");
+    assert.equal(event.failure.reason, reason);
+    assert.equal(event.failure.status, status);
+    return event;
+  };
+  const refused = await failure(conflict.headers()["x-request-id"], "already_signed_in", 409);
+  assert.equal(refused.actor, null);
+  assert.equal(refused.provider, "github");
+  const badOrigin = await user.request.post(`${origin}/api/v1/social/start`, {
+    headers: { Origin: "https://other.example", "X-Request-Id": "from-client" },
+    data: { provider: "github", challenge: "private-input" },
+  });
+  assert.equal(badOrigin.status(), 403);
+  const badId = badOrigin.headers()["x-request-id"];
+  assert(badId);
+  assert.notEqual(badId, "from-client");
+  const rejected = await failure(badId, "invalid_origin", 403);
+  assert.equal(rejected.actor, null);
+  assert(!rejected.provider && !JSON.stringify(rejected).includes("private-input"));
+  const visitor = await browser.newPage();
+  const invalidProvider = await post(visitor, "social/start", { provider: "private-input" });
+  assert.equal(invalidProvider.status(), 403);
+  const disabled = await failure(invalidProvider.headers()["x-request-id"], "link_disabled", 403);
+  assert(!disabled.provider && !JSON.stringify(disabled).includes("private-input"));
+  const wrongPassword = await visitor.request.post(`${issuer}/sign-in/email`, {
+    headers: { Origin: origin },
+    data: { email: "traveler@example.com", password: "invalid-password" },
+  });
+  assert.equal(wrongPassword.status(), 401);
+  const credentials = await failure(
+    wrongPassword.headers()["x-request-id"],
+    "credential_rejected",
+    401,
+  );
+  assert.equal(credentials.actor, null);
+  assert.equal(credentials.failure.step, "password");
+  assert(!JSON.stringify(credentials).includes("traveler"));
+  const noIntent = await visitor.request.get(`${issuer}/passkey/generate-authenticate-options`);
+  assert.equal(noIntent.status(), 403);
+  await failure(noIntent.headers()["x-request-id"], "invalid_intent", 403);
+  await admin.goto(`${origin}/admin`);
+  await admin.getByText("安全事件与管理记录", { exact: true }).click();
+  const filter = admin.locator("#audit-query");
+  await filter.fill("invalid_origin");
+  await admin.getByText(badId, { exact: true }).waitFor();
+  await admin
+    .getByText("发起登录 · HTTP 403 · 请求来源不符（invalid_origin）", { exact: true })
+    .waitFor();
+  await filter.fill(badId);
+  await admin.getByText(badId, { exact: true }).waitFor();
+  await filter.fill("link_disabled");
+  await admin.getByText(disabled.requestId, { exact: true }).waitFor();
+  assert.equal(await admin.getByText(badId, { exact: true }).count(), 0);
+  console.log("PASS anonymous password, invalid provider, passkey intent and admin failure search");
   await user.goto(`${origin}/login`);
   await user.getByText(/已登录/).waitFor();
   const manageLink = { name: "绑定或管理外部账号" };
   const manage = user.getByRole("link", manageLink);
   await manage.waitFor();
   assert.equal(await manage.getAttribute("href"), "/security");
-  const visitor = await browser.newPage();
   await visitor.goto(`${origin}/login`);
   for (const label of ["GitHub", "Google", "Discord", "Telegram"]) {
     const button = { name: `使用 ${label} 登录`, exact: true };
@@ -375,6 +443,14 @@ try {
     const anon = await browser.newPage();
     const denied = await social(anon, provider, undefined, "deny");
     assert.equal(await finish(anon, denied), loginFailure);
+    const rejected = await failure(
+      callbacks.get(anon),
+      "access_denied",
+      303,
+      "identity.callback.failed",
+    );
+    assert.equal(rejected.actor, null);
+    assert.equal(rejected.provider, provider);
     assert.equal(await (await anon.request.get(`${issuer}/get-session`)).json(), null);
     await anon.context().close();
   }
@@ -392,6 +468,9 @@ try {
     const password = required(credential);
     const session = async () => (await anon.request.get(`${issuer}/get-session`)).json();
     assert.equal(await finish(anon, await social(anon, provider)), loginFailure);
+    const unlinked = await failure(callbacks.get(anon), "linked_login", 303);
+    assert.equal(unlinked.actor, null);
+    assert.equal(unlinked.provider, provider);
     assert.equal(await session(), null);
     if (provider === "discord" || provider === "telegram") {
       const invalid = await social(current, provider, password, "invalid-identity");
@@ -405,6 +484,10 @@ try {
       const wrong = new URL(binding);
       wrong.searchParams.set("iss", "https://github.com");
       assert.equal(await finish(current, wrong.href), loginFailure);
+      assert.equal(
+        (await failure(callbacks.get(current), "issuer", 303, "identity.callback.failed")).actor,
+        null,
+      );
       const duplicate = new URL(binding);
       duplicate.searchParams.append("iss", githubIssuer);
       assert.equal(await finish(current, duplicate.href), loginFailure);
@@ -472,8 +555,33 @@ try {
           data: { code: "invalid" },
         });
         assert(!wrong.ok());
+        const attempt = await failure(wrong.headers()["x-request-id"], "factor_invalid", 401);
+        assert.equal(attempt.provider, "github");
+        assert.equal(attempt.target, callbackId);
+        assert.equal(attempt.failure.step, "totp");
+        const ownActivity = (await get(current, "security")).activity;
+        assert(
+          ownActivity.some(
+            (e: Entry) =>
+              e.action === "identity.login.failed" &&
+              e.provider === "github" &&
+              e.result === "denied",
+          ),
+        );
+        assert(!JSON.stringify(ownActivity).includes(callbackId ?? "missing"));
         assert.equal(await session(), null);
         assert.equal((await loginEvents()).length, 0);
+      }
+      if (provider === "discord") {
+        const wrong = await anon.request.post(`${issuer}/two-factor/verify-backup-code`, {
+          headers: { Origin: origin },
+          data: { code: "not-a-recovery-code" },
+        });
+        const attempt = await failure(wrong.headers()["x-request-id"], "factor_invalid", 401);
+        assert.equal(attempt.provider, provider);
+        assert.equal(attempt.target, callbackId);
+        assert.equal(attempt.failure.step, "backup_code");
+        assert.equal(await session(), null);
       }
       const code = github ? await totp(mfa.totpURI) : mfa.backupCodes[index];
       assert(code);
@@ -497,6 +605,13 @@ try {
     }
     assert.equal((await session()).user.email, `${name}@example.com`);
     assert.equal(await finish(anon, cb), loginFailure);
+    const replay = await failure(
+      callbacks.get(anon),
+      "pending_state",
+      303,
+      "identity.callback.failed",
+    );
+    assert.equal(replay.actor, null);
     const events = await loginEvents();
     assert.equal(events.length, 1);
     assert.equal(events[0]?.requestId, loginId);
@@ -511,6 +626,7 @@ try {
     if (provider === "github") {
       await anon.goto(`${origin}/security`);
       await anon.getByText("GitHub 登录成功", { exact: true }).waitFor();
+      await anon.getByText("GitHub 登录失败（动态码验证）", { exact: true }).waitFor();
     }
     const list = (await get(current, "external")).rows;
     assert.equal(list.length, 1);
@@ -546,6 +662,11 @@ try {
     if (line.startsWith("ioa_request_ms_")) assert(requestMetric.test(line));
   }
   assert(!metrics.includes("@"));
+  for (const name of ["dropped", "suppressed"])
+    assert(metrics.includes(`ioa_login_audit_${name}_total 0\n`));
+  console.log(
+    "PASS login denials by origin, conflicts, callbacks, invalid TOTP, replay and user attribution",
+  );
   console.log(
     "PASS linked login audit after MFA, direct login, password isolation and callback correlation",
   );

@@ -2,11 +2,13 @@ import type { RedisClient } from "bun";
 import { Hono } from "hono";
 import { auth } from "../../packages/auth/auth";
 import { email, hash, Problem } from "../../packages/auth/review";
+import { isSocialProvider } from "../../packages/auth/social";
 import { origin as base, mailDisabled, origin } from "../../packages/config";
 import { deviceDecision } from "./device";
 import { externalAction, finishLink, links } from "./external";
 import { decideReport, myReports, reportQueue, setQuota, submitReport } from "./governance";
 import { challenge, settings, statusSnapshot, updatePolicy } from "./launch";
+import { noteLogin } from "./login-failure";
 import { develop, personal, review, snapshot } from "./management";
 import { binding } from "./provider";
 import { registration, registrationFlags } from "./registration";
@@ -151,11 +153,12 @@ export function platform(
       }
     }
     if (area === "social" && action === "start") {
+      if (isSocialProvider(body.provider)) noteLogin(c.req.raw, { provider: body.provider });
       if (!(await allow(c.req.header("X-Ioa-Peer") ?? "local", "social")))
         throw new Problem("rate_limited", 429);
       if (await auth.api.getSession({ headers: c.req.raw.headers }))
         throw new Problem("already_signed_in", 409);
-      await challenge(body.challenge, "login");
+      await challenge(body.challenge, "login", c.req.raw);
       return startSocial(c, cache, body.provider, null);
     }
     const current = await account(c.req.raw);

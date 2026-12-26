@@ -5,6 +5,7 @@ import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { auth, db, linkedLogin } from "../../packages/auth/auth";
+import type { LoginFailure } from "../../packages/auth/login-failure";
 import { field, hash, Problem } from "../../packages/auth/review";
 import {
   isSocialProvider,
@@ -20,6 +21,7 @@ import { user } from "../../packages/db/schema";
 import { bindIdentity } from "./external";
 import { settings } from "./launch";
 import { factorAuditId } from "./login-audit";
+import { noteLogin } from "./login-failure";
 import { strong } from "./security";
 
 type Current = typeof auth.$Infer.Session;
@@ -218,7 +220,7 @@ async function identify(
 // state 和浏览器随机值同时匹配才消费。回调中的邮箱、跳转地址和账号 ID 一概不用。
 export async function finishSocial(c: Context, cache: RedisClient, provider: string) {
   let failure = "/login#social-failed";
-  let stage = "configuration";
+  let stage: LoginFailure["reason"] = "configuration";
   try {
     const o = config(provider);
     const q = new URL(c.req.url).searchParams;
@@ -228,7 +230,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
         "redirect_uri_mismatch",
         "application_suspended",
         "invalid_scope",
-      ];
+      ] as const;
       const rejected = known.find((key) => key === q.get("error"));
       stage = rejected ?? "provider_rejected";
       throw new Problem("invalid_link");
@@ -253,10 +255,13 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     ]);
     if (!saved) throw new Problem("invalid_link");
     const pending = JSON.parse(String(saved));
+    // 只有浏览器随机值和 state 均匹配后，才知道这次回调属于登录还是绑定。
+    noteLogin(c.req.raw, { intent: pending.session === null ? "login" : "link" });
     stage = "session";
     const current = await auth.api.getSession({ headers: c.req.raw.headers });
     if ((current?.session.id ?? null) !== pending.session) throw new Problem("invalid_link");
     if (current) {
+      noteLogin(c.req.raw, { actor: current.user.id });
       failure = "/security?link=failed";
       stage = "mfa_required";
       if (current.user.twoFactorEnabled && !(await strong(cache, current)))
@@ -278,7 +283,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
       await bindIdentity(current, o.issuer, subject, requestId);
       return c.redirect("/security?link=ok", 303);
     }
-    stage = "linked_login";
+    stage = "unavailable";
     const [linked] = await db
       .select({ uid: user.id, mfa: user.twoFactorEnabled, id: externalLinks.id })
       .from(externalLinks)
@@ -290,7 +295,11 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
           eq(user.emailVerified, true),
         ),
       );
-    if (!linked) throw new Problem("invalid_link");
+    if (!linked) {
+      stage = "linked_login";
+      throw new Problem("invalid_link");
+    }
+    stage = "session_issue";
     const headers = new Headers({
       Origin: origin,
       "User-Agent": c.req.header("user-agent") ?? "",
@@ -330,6 +339,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     c.header("Set-Cookie", cookie, { append: true });
     return c.redirect(mfa ? "/mfa" : "/account", 303);
   } catch {
+    noteLogin(c.req.raw, { reason: stage });
     // 只记录受控枚举，不记录外部错误正文、URL、身份、浏览器凭据或票据。
     if (production && isSocialProvider(provider))
       console.warn("social callback failed", provider, stage);

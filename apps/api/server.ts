@@ -87,7 +87,7 @@ app.get("/metrics", async (c) => c.text(await metrics(valkey)));
 const http = Bun.serve({
   hostname: "0.0.0.0",
   port: 3000,
-  fetch: observe(valkey, app.fetch),
+  fetch: observe(valkey, app.fetch, allow),
   maxRequestBodySize: 1024 * 1024,
 });
 console.log("iOA ready on", http.port, Bun.version);

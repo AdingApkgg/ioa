@@ -33,10 +33,27 @@ export function disposable(address: string, extras = "") {
       .map((x) => x.trim()),
   ].some((d) => d && (domain === d || domain.endsWith(`.${d}`)));
 }
-export function gateResult(raw: unknown, action: string, hostname: string) {
-  if (!raw || typeof raw !== "object") return false;
+// 只返回本站定义的原因，不能把验证服务的原始响应写入事件或返回给浏览器。
+export function gateFailure(raw: unknown, action: string, hostname: string) {
+  if (!raw || typeof raw !== "object") return "challenge_rejected";
   const r = raw as Record<string, unknown>;
-  return r.success === true && r.action === action && r.hostname === hostname;
+  if (r.success !== true) {
+    const codes = r["error-codes"];
+    if (Array.isArray(codes)) {
+      if (codes.includes("timeout-or-duplicate")) return "challenge_expired_or_used";
+      if (codes.includes("invalid-input-response")) return "challenge_invalid";
+      if (codes.includes("internal-error")) return "challenge_unavailable";
+      if (codes.includes("invalid-input-secret") || codes.includes("missing-input-secret"))
+        return "challenge_configuration";
+    }
+    return "challenge_rejected";
+  }
+  if (r.action !== action) return "challenge_action";
+  if (r.hostname !== hostname) return "challenge_hostname";
+  return null;
+}
+export function gateResult(raw: unknown, action: string, hostname: string) {
+  return gateFailure(raw, action, hostname) === null;
 }
 export function quotaHit(p: Policy, hour: number, day: number) {
   return hour >= p.hourly || day >= p.daily;

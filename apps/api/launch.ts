@@ -1,11 +1,13 @@
 import type { RedisClient } from "bun";
 import { sql } from "drizzle-orm";
 import { db } from "../../packages/auth/auth";
-import { defaultPolicy, gateResult, validPolicy } from "../../packages/auth/launch";
+import { defaultPolicy, gateFailure, validPolicy } from "../../packages/auth/launch";
+import type { LoginFailure } from "../../packages/auth/login-failure";
 import { Problem } from "../../packages/auth/review";
 import { origin, production } from "../../packages/config";
 import { record } from "../../packages/db/identity";
 import { launchPolicy } from "../../packages/db/platform";
+import { noteLogin } from "./login-failure";
 
 const siteKey = process.env.IOA_TURNSTILE_SITE_KEY || "";
 const secret = process.env.IOA_TURNSTILE_SECRET || "";
@@ -33,11 +35,20 @@ export const settings = {
   discord: socialEnabled("DISCORD"),
   telegram: socialEnabled("TELEGRAM"),
 };
-export async function challenge(token: unknown, action: "register" | "recover" | "login") {
+export async function challenge(
+  token: unknown,
+  action: "register" | "recover" | "login",
+  req?: Request,
+) {
   if (!secret) return;
-  if (typeof token !== "string" || !token || token.length > 2048)
+  function reject(reason: LoginFailure["reason"], unavailable = false): never {
+    if (req && action === "login") noteLogin(req, { reason });
+    if (unavailable) throw new Problem("challenge_unavailable", 503);
     throw new Problem("challenge_required", 403);
-  let ok = false;
+  }
+  if (token == null || token === "") reject("challenge_missing");
+  if (typeof token !== "string" || !token || token.length > 2048) reject("challenge_invalid");
+  let reason: LoginFailure["reason"] | null;
   try {
     const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
       method: "POST",
@@ -45,11 +56,13 @@ export async function challenge(token: unknown, action: "register" | "recover" |
       signal: AbortSignal.timeout(5000),
       body: new URLSearchParams({ secret, response: token }),
     });
-    ok = response.ok && gateResult(await response.json(), action, new URL(origin).hostname);
+    reason = response.ok
+      ? gateFailure(await response.json(), action, new URL(origin).hostname)
+      : "challenge_unavailable";
   } catch {
-    throw new Problem("challenge_unavailable", 503);
+    reject("challenge_unavailable", true);
   }
-  if (!ok) throw new Problem("challenge_required", 403);
+  if (reason) reject(reason);
 }
 export async function policy() {
   const [row] = await db.select().from(launchPolicy).limit(1);

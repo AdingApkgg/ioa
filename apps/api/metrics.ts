@@ -2,6 +2,7 @@ import type { RedisClient } from "bun";
 import { sql } from "drizzle-orm";
 import { db, pool } from "../../packages/auth/auth";
 import { socialProviders } from "../../packages/auth/social";
+import { auditLoginFailure, failureCounts } from "./login-failure";
 import { quality } from "./mail-quality";
 import { saveTrace } from "./traces";
 
@@ -30,7 +31,11 @@ export async function count(client: string, action: string, status: number) {
     dropped++;
   }
 }
-export function observe(cache: RedisClient, fetcher: (r: Request) => Promise<Response> | Response) {
+export function observe(
+  cache: RedisClient,
+  fetcher: (r: Request) => Promise<Response> | Response,
+  allow: (ip: string, path: string, perMinute: number) => Promise<boolean>,
+) {
   return async (r: Request) => {
     const start = performance.now();
     const requestId = crypto.randomUUID();
@@ -60,6 +65,7 @@ export function observe(cache: RedisClient, fetcher: (r: Request) => Promise<Res
         : "";
     const res = await fetcher(r);
     res.headers.set("X-Request-Id", requestId);
+    if (!res.ok) await auditLoginFailure(db, allow, r, res, requestId);
     const body = new URLSearchParams(payload);
     const label =
       action === "token" && body.get("grant_type") === "refresh_token" ? "refresh" : action;
@@ -88,6 +94,8 @@ export function observe(cache: RedisClient, fetcher: (r: Request) => Promise<Res
 }
 export async function metrics(cache: RedisClient) {
   const lines = [
+    `ioa_login_audit_dropped_total ${failureCounts.dropped}`,
+    `ioa_login_audit_suppressed_total ${failureCounts.suppressed}`,
     `ioa_trace_dropped_total ${traceDrops}`,
     `ioa_pool_active ${pool.totalCount - pool.idleCount}`,
     `ioa_pool_waiting ${pool.waitingCount}`,

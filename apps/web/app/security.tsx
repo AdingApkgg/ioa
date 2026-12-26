@@ -12,6 +12,12 @@ import {
 import { type ReactNode, useState } from "react";
 import { Link, useRevalidator } from "react-router";
 import { alertText } from "../../../packages/auth/health";
+import {
+  failureActions,
+  type LoginFailure,
+  loginReasons,
+  loginSteps,
+} from "../../../packages/auth/login-failure";
 import { permissions, type StaffRole } from "../../../packages/auth/staff";
 import type { links } from "../../api/external";
 import type { operations, securityOverview } from "../../api/security";
@@ -113,12 +119,32 @@ const actions: Record<string, string> = {
   "device.deny": "拒绝设备访问",
   "account.closing": "申请注销",
 };
-function actionLabel({ action, provider }: { action: string; provider?: SocialProvider }) {
+function actionLabel({
+  action,
+  provider,
+  result,
+  failure,
+  step = failure?.step,
+}: {
+  action: string;
+  provider?: SocialProvider;
+  result: string;
+  failure?: LoginFailure;
+  step?: LoginFailure["step"];
+}) {
   const name = provider ? socialLabels[provider] : "外部账号";
+  if (action === failureActions.login) {
+    const method = step && step !== "start" && step !== "callback" ? loginSteps[step] : "";
+    if (!provider) return method ? `${method}失败` : "外部账号登录失败";
+    return `${name} 登录失败${method ? `（${method}）` : ""}`;
+  }
+  if (action === failureActions.link) return `绑定 ${name} 失败`;
+  if (action === failureActions.callback) return `${name} 授权回调失败`;
   if (action === "identity.link") return provider ? `绑定 ${name}` : "绑定外部账号";
   if (action === "identity.challenge") return `${name} 登录发起两步验证`;
   if (action === "identity.login") return `${name} 登录成功`;
-  return actions[action] ?? action;
+  const label = actions[action] ?? action;
+  return result === "denied" && !label.endsWith("失败") ? `${label}失败` : label;
 }
 
 function Credentials({ email }: { email: string }) {
@@ -1007,9 +1033,20 @@ export function Operations({ data, role }: { data: Ops; role: StaffRole }) {
   const [query, setQuery] = useState("");
   const h = data.health;
   const recent = data.recent.filter((r) =>
-    [r.requestId, r.action, r.target, r.actor, r.provider, actionLabel(r)].some((s) =>
-      s?.includes(query.trim()),
-    ),
+    [
+      r.requestId,
+      r.action,
+      r.target,
+      r.actor,
+      r.provider,
+      r.result,
+      r.failure?.reason,
+      r.failure?.step,
+      r.failure && loginReasons[r.failure.reason],
+      r.failure && loginSteps[r.failure.step],
+      r.failure?.status.toString(),
+      actionLabel(r),
+    ].some((s) => s?.includes(query.trim())),
   );
   const history = data.history.filter((r) =>
     [r.target, r.action, r.userId].some((s) => s.includes(query.trim())),
@@ -1181,7 +1218,7 @@ export function Operations({ data, role }: { data: Ops; role: StaffRole }) {
             按请求 ID、动作或对象查找
             <Input
               id="audit-query"
-              placeholder="输入完整 ID 或片段"
+              placeholder="也可输入状态码或失败原因"
               autoComplete="off"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -1195,11 +1232,27 @@ export function Operations({ data, role }: { data: Ops; role: StaffRole }) {
               <span>
                 {actionLabel(r)} · {r.result}
               </span>
+              {r.failure && (
+                <small>
+                  {loginSteps[r.failure.step]} · HTTP {r.failure.status} ·{" "}
+                  {loginReasons[r.failure.reason]}（{r.failure.reason}）
+                </small>
+              )}
               <code>{r.requestId}</code>
               <small>
-                操作者 {r.actor ?? "系统"} ·{" "}
-                {r.target && r.action.startsWith("/two-factor/verify-") ? "登录回调请求" : "对象"}{" "}
-                {r.target ?? "无"}
+                操作者 {r.actor ?? (r.failure ? "未确认身份" : "系统")}
+                {r.failure ? (
+                  r.target && ` · 登录回调请求 ${r.target}`
+                ) : (
+                  <>
+                    {" "}
+                    ·{" "}
+                    {r.target && r.action.startsWith("/two-factor/verify-")
+                      ? "登录回调请求"
+                      : "对象"}{" "}
+                    {r.target ?? "无"}
+                  </>
+                )}
               </small>
               <small>{date(r.createdAt)}</small>
             </div>
