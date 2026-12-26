@@ -4,7 +4,7 @@ import { type BrowserContext, chromium, type Locator, type Page } from "playwrig
 import type { Snapshot } from "../apps/api/management";
 import { hash } from "../packages/auth/review";
 import { origin, required, resource } from "../packages/config";
-import { compose, enroll, inbox } from "./helpers";
+import { compose, enroll, inbox, totp } from "./helpers";
 
 const demo = required("DEMO_ORIGIN");
 const issuer = `${origin}/api/auth`;
@@ -178,7 +178,39 @@ try {
   console.log("PASS second device signed out, current session retained");
   await login(admin, "operator-a@example.com", required("REVIEW_PASSWORD"));
   assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 403);
-  await enroll(admin, required("REVIEW_PASSWORD"));
+  const enrollment = await enroll(admin, required("REVIEW_PASSWORD"));
+  const cdp = await admin.context().newCDPSession(admin);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await view(admin, "/security");
+  const key = admin.locator("form").filter({ hasText: "添加通行密钥" });
+  await fill(key, "设备名称", "管理设备");
+  await fill(key, "当前密码", required("REVIEW_PASSWORD"));
+  await button(admin, "添加通行密钥");
+  await admin.getByText("管理设备", { exact: true }).waitFor();
+  assert((await post(admin, "auth/sign-out", {})).ok());
+  await admin.goto(`${origin}/admin`);
+  await admin.waitForURL(`${origin}/login#admin`);
+  await button(admin, "使用通行密钥登录");
+  await heading(admin, "验证管理员身份");
+  const blocked = await admin.request.get(`${origin}/api/v1/admin/reviews`);
+  assert.equal(blocked.status(), 403);
+  assert.equal((await blocked.json()).error, "mfa_required");
+  await fill(admin, "动态验证码", await totp(enrollment.totpURI));
+  await button(admin, "验证并进入后台");
+  await admin.waitForURL(`${origin}/admin`);
+  await admin.getByText("当前没有待审核的开发者。").waitFor();
+  assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 200);
+  console.log("PASS admin passkey prompts TOTP, API denies before verification, returns to admin");
   await login(member, "traveler@example.com", required("DEMO_PASSWORD"));
   assert.equal((await post(dev, "v1/admin/developers", { reason: "test" })).status(), 403);
   assert.equal((await post(dev, "v1/developer/apps", { name })).status(), 403);
@@ -203,10 +235,45 @@ try {
   await fill(dev, "开发者名称", "星图工作室");
   await button(dev, "提交申请");
   await dev.getByText("审核中", { exact: false }).waitFor();
+  const { session: loginSession } = await (await admin.request.get(`${issuer}/get-session`)).json();
+  assert(loginSession.id);
+  const sid = hash(loginSession.id);
+  const sql = (text: string) =>
+    compose("exec", "-T", "postgres", "psql", "-U", "ioa", "-v", "ON_ERROR_STOP=1", "-Atc", text);
+  // 隔离库模拟隔夜登录和短期凭证过期，后台应继续可用，个人敏感操作仍须近期验证。
+  const match = (field: string) => `encode(sha256(convert_to(${field},'UTF8')),'hex')='${sid}'`;
+  const age = "now()-interval '1 day'";
+  await sql(`update session set created_at=${age} where ${match("id")};
+    update ioa_staff_session set created_at=${age} where ${match("session_id")}`);
+  assert.equal(
+    Number(await compose("exec", "-T", "valkey", "valkey-cli", "DEL", `ioa:mfa:${sid}`)),
+    1,
+  );
+  const state = await (await admin.request.get(`${origin}/api/v1/security`)).json();
+  assert.equal(state.confirmed, false);
+  assert.equal(state.staffVerified, true);
+  const sensitive = await post(admin, "v1/developer/claim", {});
+  assert.equal(sensitive.status(), 403);
+  assert.equal((await sensitive.json()).error, "mfa_required");
   await view(admin, "/admin");
   await fill(admin.locator(".sheet").first(), "审核意见", "身份已核对");
   await button(admin, "通过");
   await admin.getByText("当前没有待审核的开发者。").waitFor();
+  assert.equal((await post(admin, "auth/sign-out", {})).status(), 200);
+  const remaining = await sql(
+    `select count(*) from ioa_staff_session where ${match("session_id")}`,
+  );
+  assert.equal(remaining.trim(), "0");
+  assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 401);
+  await login(admin, "operator-a@example.com", required("REVIEW_PASSWORD"));
+  const verified = await post(admin, "auth/two-factor/verify-totp", {
+    code: await totp(enrollment.totpURI),
+  });
+  assert.equal(verified.status(), 200);
+  await view(admin, "/admin");
+  console.log(
+    "PASS overnight admin read and review, sensitive action denied, logout clears proof, TOTP login enters directly",
+  );
   await dev.reload();
   await fill(dev, "应用名称", name);
   await button(dev, "创建应用");

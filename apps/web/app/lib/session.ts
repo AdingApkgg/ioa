@@ -1,4 +1,9 @@
+// 只允许固定的站内目标，带有 OAuth 查询的登录始终沿原授权流程继续。
+export function adminLogin() {
+  return !location.search && location.hash === "#admin";
+}
 export function afterLogin(fallback: string) {
+  if (adminLogin()) return "/admin";
   const started = Number(sessionStorage.getItem("ioa.device"));
   sessionStorage.removeItem("ioa.device");
   return started > 0 && Date.now() - started < 300000 ? "/device" : fallback;
@@ -41,7 +46,7 @@ export async function submit(path: string, data: Record<string, unknown>) {
     );
   const result = await res.json();
   if (result.twoFactorRedirect) {
-    window.location.assign(`/mfa${window.location.search}`);
+    window.location.assign(adminLogin() ? "/mfa#admin" : `/mfa${window.location.search}`);
     return;
   }
   if (data.oauth_query && path !== "oauth2/consent") {

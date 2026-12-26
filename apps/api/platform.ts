@@ -70,17 +70,17 @@ export function platform(
   );
   app.get("/admin/reports", async (c) => {
     const s = await account(c.req.raw);
-    await adminGate(cache, s, "GET", "reports");
+    await adminGate(s, "GET", "reports");
     return c.json(await reportQueue(s.user.id));
   });
   app.get("/admin/reviews", async (c) => {
     const s = await account(c.req.raw);
-    await adminGate(cache, s, "GET", "reviews");
+    await adminGate(s, "GET", "reviews");
     return c.json(await snapshot(s, true));
   });
   app.get("/admin/operations", async (c) => {
     const s = await account(c.req.raw);
-    const role = await adminGate(cache, s, "GET", "operations");
+    const role = await adminGate(s, "GET", "operations");
     return c.json(await operations(role, cache));
   });
   app.get("/security", async (c) =>
@@ -180,7 +180,7 @@ export function platform(
       return c.json(await privateAction(cache, current, c.req.raw.headers, action, body));
     }
     if (area === "admin") {
-      await adminGate(cache, current, "POST", action, body.action);
+      await adminGate(current, "POST", action, body.action);
       if (action === "policy")
         return c.json(await updatePolicy(current.user.id, body, c.req.header("X-Request-Id")));
       if (action === "quotas")

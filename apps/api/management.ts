@@ -471,7 +471,8 @@ export async function develop(
 }
 
 export async function review(account: Account, headers: Headers, path: string, data: Input) {
-  recent(account);
+  // 管理接口由 adminGate 检查角色和本次登录的两步验证。
+  // 开发者领取、轮换与归档仍需近期登录。
   const uid = account.user.id;
   if (!allowedAdmin(await staffRole(uid), "POST", path)) denied();
   const reason = field(data.reason, 180);

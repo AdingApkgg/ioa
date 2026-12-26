@@ -12,7 +12,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import type { AppIcon } from "../auth/app-icons";
-import { oauthClient, user } from "./schema";
+import { oauthClient, session, user } from "./schema";
 
 const time = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const id = () =>
@@ -27,6 +27,14 @@ const owner = () =>
 // 管理权限只通过离线任务授予。
 export const operators = pgTable("ioa_operator", {
   userId: text("user_id").primaryKey(),
+  createdAt: time(),
+});
+// 不存令牌。验证只跟随当前登录，会话注销或撤销时同步删除。
+export const staffSessions = pgTable("ioa_staff_session", {
+  sessionId: text("session_id")
+    .primaryKey()
+    .references(() => session.id, { onDelete: "cascade" }),
+  userId: owner(),
   createdAt: time(),
 });
 // 有限权限单独存储，回退到仅识别 ioa_operator 的版本时不会扩大权限。

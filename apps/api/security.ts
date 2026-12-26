@@ -5,7 +5,7 @@ import { email, field, hash, Problem } from "../../packages/auth/review";
 import { allowedAdmin, permissions, type StaffRole } from "../../packages/auth/staff";
 import { record, revokeIdentity } from "../../packages/db/identity";
 import { notify } from "../../packages/db/mail";
-import { apps, audit, events, holds, outbox } from "../../packages/db/platform";
+import { apps, audit, events, holds, outbox, staffSessions } from "../../packages/db/platform";
 import { passkey, session, user } from "../../packages/db/schema";
 import { changeCredentials } from "./credentials";
 import { links } from "./external";
@@ -23,16 +23,18 @@ const mfaKey = (s: Current) => `ioa:mfa:${hash(s.session.id)}`;
 export async function strong(cache: RedisClient, s: Current) {
   return !!s.user.twoFactorEnabled && !!(await cache.send("GET", [mfaKey(s)]));
 }
-export async function adminGate(
-  cache: RedisClient,
-  s: Current,
-  method: string,
-  action: string,
-  operation?: unknown,
-) {
+async function staffVerified(s: Current) {
+  if (!s.user.twoFactorEnabled) return false;
+  const [match] = await db
+    .select({ id: staffSessions.sessionId })
+    .from(staffSessions)
+    .where(and(eq(staffSessions.sessionId, s.session.id), eq(staffSessions.userId, s.user.id)));
+  return !!match;
+}
+export async function adminGate(s: Current, method: string, action: string, operation?: unknown) {
   const role = await staffRole(s.user.id);
   if (!role || !allowedAdmin(role, method, action, operation)) throw new Problem("forbidden", 403);
-  if (!(await strong(cache, s))) throw new Problem("mfa_required", 403);
+  if (!(await staffVerified(s))) throw new Problem("mfa_required", 403);
   return role;
 }
 export async function passwordCheck(headers: Headers, password: unknown) {
@@ -144,6 +146,13 @@ export function secureAuth(
     const target =
       passLogin && typeof input.response?.id === "string" ? hash(input.response.id) : undefined;
     await db.transaction(async (tx) => {
+      // 只认本次完成两步验证的会话。角色仍由每次管理请求重新检查。
+      if (verify && current.user.twoFactorEnabled && (await staffRole(uid, tx))) {
+        await tx
+          .insert(staffSessions)
+          .values({ sessionId: current.session.id, userId: uid })
+          .onConflictDoNothing();
+      }
       await record(tx, path, uid, target, "ok", requestId);
       if (message) await notify(tx, current.user.email, message);
     });
@@ -187,6 +196,7 @@ export async function securityOverview(cache: RedisClient, current: Current) {
   return {
     enabled: !!current.user.twoFactorEnabled,
     confirmed: await strong(cache, current),
+    staffVerified: await staffVerified(current),
     keys: keys.map((k) => ({
       id: k.id,
       name: k.name,

@@ -284,11 +284,16 @@ export function Security({
               两步验证
             </h2>
             <span className="pill">
-              {info.enabled ? (info.confirmed ? "已验证" : "已开启") : "未开启"}
+              {info.enabled
+                ? info.confirmed || info.staffVerified
+                  ? "已验证"
+                  : "已开启"
+                : "未开启"}
             </span>
           </div>
           <p>
-            登录后使用身份验证器生成 6 位动态码。审核和领取应用密钥需要在最近 10 分钟内完成验证。
+            登录后使用身份验证器生成 6
+            位动态码。管理后台每次登录只需验证一次，领取应用密钥仍需近期验证。
           </p>
           {!info.enabled && !setup && (
             <Task

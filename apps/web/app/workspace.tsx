@@ -37,8 +37,14 @@ export async function clientLoader({ params }: { params: Record<string, string |
   if (!["account", "developer", "admin", "security"].includes(section)) throw redirect("/");
   async function load(path: string) {
     const response = await fetch(`/api/v1/${path}`, { cache: "no-store" });
-    if (response.status === 401) throw redirect("/login");
-    if (response.status === 403) throw redirect("/security");
+    if (response.status === 401) throw redirect(section === "admin" ? "/login#admin" : "/login");
+    if (response.status === 403) {
+      // 验证状态可能在加载面板时过期。权限不足不能作为再次验证的入口。
+      const problem = await response.json().catch(() => null);
+      if (path.startsWith("admin/") && problem?.error === "mfa_required")
+        throw redirect("/mfa#admin");
+      throw redirect("/security");
+    }
     if (!response.ok) throw new Error("读取失败");
     return response.json();
   }
@@ -47,6 +53,9 @@ export async function clientLoader({ params }: { params: Record<string, string |
   if (section === "developer" && data.role && data.role !== "admin") throw redirect("/admin");
   if (section === "admin") {
     if (!data.role) throw redirect("/security");
+    const security: Overview = await load("security");
+    if (!security.enabled) throw redirect("/security#mfa");
+    if (!security.staffVerified) throw redirect("/mfa#admin");
     if (can.review) data = await load("admin/reviews");
   }
   const extra =
@@ -823,7 +832,7 @@ export default function Workspace() {
           </h1>
           <p>
             {admin
-              ? `${data.role ? labels[data.role] : ""} · ${can.review ? "核对版本差异和权限用途。" : "查看授权范围内的服务与事件。"} 敏感操作需要近期两步验证。`
+              ? `${data.role ? labels[data.role] : ""} · ${can.review ? "核对版本差异和权限用途。" : "查看授权范围内的服务与事件。"} 本次登录已验证。`
               : section === "developer"
                 ? "测试和正式环境分别申请，每个版本独立审核。"
                 : "管理你的登录设备和应用访问权限。"}
