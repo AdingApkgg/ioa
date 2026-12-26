@@ -1,4 +1,5 @@
 import type { SocialProvider } from "../../../../packages/auth/social";
+import { initialGet } from "./initial";
 
 export { type SocialProvider, socialProviders } from "../../../../packages/auth/social";
 
@@ -10,7 +11,7 @@ export const socialLabels = {
 } as const satisfies Record<SocialProvider, string>;
 
 export async function registrationStatus() {
-  const res = await fetch("/api/v1/registration", { cache: "no-store" });
+  const res = await initialGet("/api/v1/registration");
   if (!res.ok) throw new Error("读取失败");
   return res.json() as Promise<
     {
@@ -39,7 +40,7 @@ const errors: Record<string, string> = {
   untrusted_hook: "接收地址须与正式应用同源，且已加入平台投递白名单。",
   last_identity: "请先保留可用的密码登录方式。",
   invalid_link: "链接无效或已使用，请重新申请。",
-  mfa_required: "请先在安全设置中完成两步验证。",
+  mfa_required: "请在安全设置中开启两步验证或确认当前登录。",
   owned_apps: "请先转交或归档名下的应用，再申请注销。",
   closure_denied: "请检查确认邮箱，管理员不能自助注销。",
   invalid_client: "只有机密 Web 和机器应用可以轮换密钥。",
@@ -59,7 +60,7 @@ const errors: Record<string, string> = {
   forbidden: "当前账号没有权限。",
   not_found: "未找到对应的账号或记录。",
   stale_request: "记录已更新、已领取或已过期，请刷新后查看。",
-  reauth_required: "请退出后重新登录，再进行敏感操作。",
+  reauth_required: "请检查当前密码和登录状态后重试。",
   invalid_url: "请填写规范的 HTTPS 地址，回环联调仅支持指定地址。",
   callback_conflict: "请为测试和正式环境配置不同的回调地址。",
   origin_mismatch: "主页和隐私政策需要与回调同源。",

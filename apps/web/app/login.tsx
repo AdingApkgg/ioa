@@ -46,7 +46,8 @@ export default function Login() {
       const active = await session().then(Boolean, () => undefined);
       if (request === version && active !== undefined) setSignedIn(active);
     }
-    function visible() {
+    function visible(event: Event) {
+      if (event instanceof PageTransitionEvent && !event.persisted) return;
       if (document.visibilityState === "visible") void refresh();
     }
     void refresh();

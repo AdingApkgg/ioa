@@ -1,7 +1,8 @@
 import { Copy, QrCode, Smartphone } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Button } from "./ui/button";
+
+const QRCodeSVG = lazy(async () => ({ default: (await import("qrcode.react")).QRCodeSVG }));
 
 export function parseTotpSetup(uri: unknown, email: string) {
   const invalid = new Error("无法读取验证器配置，请重新设置。");
@@ -70,13 +71,15 @@ export function TotpSetup({ setup }: { setup: ReturnType<typeof parseTotpSetup> 
       <p role="status">{message || "只用你信任的验证器打开。请勿分享密钥或二维码。"}</p>
       {panel === "qr" && (
         <div className="totp-qr">
-          <QRCodeSVG
-            value={setup.uri}
-            size={224}
-            level="M"
-            marginSize={4}
-            title="iOA 两步验证二维码"
-          />
+          <Suspense fallback={<p role="status">正在加载二维码…</p>}>
+            <QRCodeSVG
+              value={setup.uri}
+              size={224}
+              level="M"
+              marginSize={4}
+              title="iOA 两步验证二维码"
+            />
+          </Suspense>
           <p>用另一台设备上的验证器扫码。二维码仅在本机生成。</p>
         </div>
       )}

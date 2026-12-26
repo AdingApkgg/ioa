@@ -29,67 +29,32 @@ import { Input } from "./components/ui/input";
 import { type Clients, UsageSummary } from "./components/usage-summary";
 import { CatalogLink, MyReports, Quota, ReportForm, ReportQueue } from "./governance";
 import { post } from "./lib/api";
+import { initialGet } from "./lib/initial";
 import { submit } from "./lib/session";
 import { Operations, type Ops, type Overview, Security } from "./security";
 
 export async function clientLoader({ params }: { params: Record<string, string | undefined> }) {
   const section = params.section ?? "";
   if (!["account", "developer", "admin", "security"].includes(section)) throw redirect("/");
-  async function load(path: string) {
-    const response = await fetch(`/api/v1/${path}`, { cache: "no-store" });
-    if (response.status === 401) throw redirect(section === "admin" ? "/login#admin" : "/login");
-    if (response.status === 403) {
-      // 验证状态可能在加载面板时过期。权限不足不能作为再次验证的入口。
-      const problem = await response.json().catch(() => null);
-      if (path.startsWith("admin/") && problem?.error === "mfa_required")
-        throw redirect("/mfa#admin");
-      throw redirect("/security");
-    }
-    if (!response.ok) throw new Error("读取失败");
-    return response.json();
+  const response = await initialGet(`/api/v1/workspace/${section}`);
+  if (response.status === 401) throw redirect(section === "admin" ? "/login#admin" : "/login");
+  if (response.status === 403) {
+    const problem = await response.json().catch(() => null);
+    if (section === "admin" && problem?.error === "mfa_required") throw redirect("/mfa#admin");
+    if (section === "admin" && problem?.error === "mfa_setup_required")
+      throw redirect("/security#mfa");
+    if (section === "developer" && problem?.error === "staff_only") throw redirect("/admin");
+    if (section !== "security") throw redirect("/security");
   }
-  let data: Snapshot = await load("me");
-  const can = permissions(data.role);
-  if (section === "developer" && data.role && data.role !== "admin") throw redirect("/admin");
-  if (section === "admin") {
-    if (!data.role) throw redirect("/security");
-    const security: Overview = await load("security");
-    if (!security.enabled) throw redirect("/security#mfa");
-    if (!security.staffVerified) throw redirect("/mfa#admin");
-    if (can.review) data = await load("admin/reviews");
-  }
-  const extra =
-    section === "admin"
-      ? can.audit || can.service
-        ? "admin/operations"
-        : ""
-      : section === "developer"
-        ? "developer/usage"
-        : section === "security"
-          ? "security"
-          : "";
-  const details = extra
-    ? await load(extra).catch((error) => {
-        if (section !== "developer" || error instanceof Response) throw error;
-        return null;
-      })
-    : null;
-  const more = section === "security" ? "external" : section === "developer" ? "team" : null;
-  const panel = more ? await fetch(`/api/v1/${more}`, { cache: "no-store" }) : null;
-  if (panel && !panel.ok) throw new Error("读取失败");
+  if (!response.ok) throw new Error("读取失败");
+  const { data, extra, panel, mine = [], queue = [] } = await response.json();
   return {
-    mine:
-      section === "account"
-        ? ((await load("me/reports")) as Awaited<ReturnType<typeof myReports>>)
-        : [],
-    queue:
-      section === "admin" && can.review
-        ? ((await load("admin/reports")) as Awaited<ReturnType<typeof reportQueue>>)
-        : [],
     section,
-    data,
-    extra: details,
-    panel: await panel?.json(),
+    data: data as Snapshot,
+    extra,
+    panel,
+    mine: mine as Awaited<ReturnType<typeof myReports>>,
+    queue: queue as Awaited<ReturnType<typeof reportQueue>>,
   };
 }
 
@@ -752,7 +717,7 @@ function Applications({ data, admin, team }: { data: Snapshot; admin: boolean; t
               <summary>归档应用</summary>
               <p>
                 归档后无法恢复。测试和正式客户端、已有授权、协作关系、转交邀请和 Webhook
-                都将停用。审核记录会保留。请先在最近 10 分钟内登录并完成两步验证。
+                都将停用。审核记录会保留。仅已开启两步验证的负责人可归档。
               </p>
               <Action
                 path="developer/archive"
@@ -921,7 +886,7 @@ function ManageTeam({ app, team }: { app: App; team: Team }) {
     <>
       <details>
         <summary>团队与转交</summary>
-        <p>仅接受已审核开发者。管理团队、转交和订阅前，请先在安全设置中验证动态码。</p>
+        <p>仅接受已审核开发者。管理团队、转交和订阅需要账号已开启两步验证。</p>
         {team.members
           .filter((m) => m.appId === appId)
           .map((m) => (

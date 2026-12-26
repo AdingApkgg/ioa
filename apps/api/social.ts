@@ -16,13 +16,12 @@ import {
 import { origin, production, required } from "../../packages/config";
 import { record } from "../../packages/db/identity";
 import { notify } from "../../packages/db/mail";
-import { audit, externalLinks } from "../../packages/db/platform";
+import { externalLinks } from "../../packages/db/platform";
 import { user } from "../../packages/db/schema";
 import { bindIdentity } from "./external";
 import { settings } from "./launch";
-import { factorAuditId } from "./login-audit";
 import { noteLogin } from "./login-failure";
-import { strong } from "./security";
+import { confirmSession, issuedSession, sessionConfirmed } from "./security";
 
 type Current = typeof auth.$Infer.Session;
 const random = () => randomBytes(32).toString("base64url");
@@ -264,7 +263,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
       noteLogin(c.req.raw, { actor: current.user.id });
       failure = "/security?link=failed";
       stage = "mfa_required";
-      if (current.user.twoFactorEnabled && !(await strong(cache, current)))
+      if (current.user.twoFactorEnabled && !(await sessionConfirmed(current)))
         throw new Problem("mfa_required");
     }
     stage = "provider_identity";
@@ -285,7 +284,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     }
     stage = "unavailable";
     const [linked] = await db
-      .select({ uid: user.id, mfa: user.twoFactorEnabled, id: externalLinks.id })
+      .select({ uid: user.id, id: externalLinks.id })
       .from(externalLinks)
       .innerJoin(user, eq(user.id, externalLinks.userId))
       .where(
@@ -308,36 +307,25 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     const res = await linkedLogin.run(linked.uid, () =>
       auth.api.signInLinked({ headers, asResponse: true }),
     );
-    if (!res.ok) throw new Problem("invalid_link");
-    const mfa = (await res.json()).twoFactorRedirect === true;
-    // 版本升级即使改变了插件行为，也不能让启用 TOTP 的用户拿到单因素会话。
-    if (!!linked.mfa !== mfa) throw new Problem("invalid_link");
-    const ctx = await auth.$context;
-    const name = mfa ? ctx.createAuthCookie("two_factor").name : ctx.authCookies.sessionToken.name;
-    const cookies = res.headers.getSetCookie().filter((v) => v.startsWith(`${name}=`));
-    const [cookie] = cookies;
-    if (!cookie || cookies.length !== 1 || cookie.startsWith(`${name}=;`))
+    if (!res.ok || (await res.json()).ok !== true) throw new Problem("invalid_link");
+    const issued = await issuedSession(res);
+    if (!issued || issued.current.user.id !== linked.uid || !issued.current.user.emailVerified)
       throw new Problem("invalid_link");
     stage = "login_audit";
     await db.transaction(async (tx) => {
-      if (mfa) {
-        const id = factorAuditId(cookie, name);
-        if (!id) throw new Problem("invalid_link");
-        await tx.insert(audit).values({
-          id,
-          actor: linked.uid,
-          target: linked.id,
-          action: "identity.challenge",
-          result: "ok",
-          requestId,
-        });
-      } else {
-        await record(tx, "identity.login", linked.uid, linked.id, "ok", requestId);
-        await notify(tx, linked.uid, "已使用绑定的外部账号登录");
-      }
+      // 兑换授权码期间有可能解绑。只允许同一绑定、同一账号完成登录和审计。
+      const [binding] = await tx
+        .select({ id: externalLinks.id })
+        .from(externalLinks)
+        .where(and(eq(externalLinks.id, linked.id), eq(externalLinks.userId, linked.uid)))
+        .for("share");
+      if (!binding) throw new Problem("invalid_link");
+      await confirmSession(tx, issued.current);
+      await record(tx, "identity.login", linked.uid, linked.id, "ok", requestId);
+      await notify(tx, linked.uid, "已使用绑定的外部账号登录");
     });
-    c.header("Set-Cookie", cookie, { append: true });
-    return c.redirect(mfa ? "/mfa" : "/account", 303);
+    c.header("Set-Cookie", issued.cookie, { append: true });
+    return c.redirect("/account", 303);
   } catch {
     noteLogin(c.req.raw, { reason: stage });
     // 只记录受控枚举，不记录外部错误正文、URL、身份、浏览器凭据或票据。

@@ -7,8 +7,8 @@ const { createClient, verifyEvent }: typeof import("../packages/sdk/index") = aw
 );
 
 import { community } from "./astrodx";
-import { compose, enroll, totp } from "./helpers";
-import { checkLoginChallenge } from "./login-challenge";
+import { compose, enroll } from "./helpers";
+import { checkInitialLoad, checkLoginChallenge } from "./login-challenge";
 import { diagnostics } from "./p4";
 import { platformTests, webRotation } from "./p5";
 
@@ -78,6 +78,7 @@ const token = async (params: Record<string, string>, path = "/oauth2/token") => 
 const call = (path: string, access: string, method = "GET") =>
   fetch(resource + path, { method, headers: { Authorization: `Bearer ${access}` } });
 try {
+  await checkInitialLoad(browser);
   await checkLoginChallenge(browser);
   const admin = await login("operator-a", required("REVIEW_PASSWORD"));
   const owner = await login("operator-b", required("WEB_OWNER_PASSWORD"));
@@ -433,10 +434,10 @@ try {
   const recent = async (): Promise<Entry[]> => (await get(admin, "admin/operations")).recent;
   const loginFailure = "/login#social-failed";
   const providers = [
-    ["github", "https://github.com", owner, "WEB_OWNER_PASSWORD", "operator-b", 0],
-    ["google", "https://accounts.google.com", user, "DEMO_PASSWORD", "traveler", 0],
-    ["discord", "https://discord.com", admin, "REVIEW_PASSWORD", "operator-a", 0],
-    ["telegram", "https://oauth.telegram.org", admin, "REVIEW_PASSWORD", "operator-a", 1],
+    ["github", "https://github.com", owner, "WEB_OWNER_PASSWORD", "operator-b"],
+    ["google", "https://accounts.google.com", user, "DEMO_PASSWORD", "traveler"],
+    ["discord", "https://discord.com", admin, "REVIEW_PASSWORD", "operator-a"],
+    ["telegram", "https://oauth.telegram.org", admin, "REVIEW_PASSWORD", "operator-a"],
   ] as const;
   // 拒绝授权和跨提供方 Cookie 检查使用首个窗口，后两组各需 17 和 18 次。
   for (const provider of ["discord", "telegram"]) {
@@ -454,7 +455,7 @@ try {
     assert.equal(await (await anon.request.get(`${issuer}/get-session`)).json(), null);
     await anon.context().close();
   }
-  // 复用 Cookie 隔离检查的 GitHub 请求，验证旧回调省略 iss 也能进入两步验证。
+  // 复用 Cookie 隔离检查的 GitHub 请求，验证旧回调省略 iss 也能登录已绑定账号。
   const legacy = await browser.newPage();
   const legacyCallback = new URL(await social(legacy, "github"));
   legacyCallback.searchParams.delete("iss");
@@ -462,7 +463,7 @@ try {
   const names = (await legacy.context().cookies(origin)).map((cookie) => cookie.name);
   assert(names.includes("ioa.social.github") && names.includes("ioa.social.google"));
   await waitForSocialWindow();
-  for (const [provider, expectedIssuer, current, credential, name, index] of providers) {
+  for (const [provider, expectedIssuer, current, credential, name] of providers) {
     if (provider === "discord") await waitForSocialWindow();
     const anon = await browser.newPage();
     const password = required(credential);
@@ -511,8 +512,15 @@ try {
     );
     assert.equal((await loginEvents()).length, 0);
     if (provider === "github") {
-      assert.equal(await finish(legacy, legacyCallback.href), "/mfa");
-      assert.equal(await (await legacy.request.get(`${issuer}/get-session`)).json(), null);
+      assert.equal(await finish(legacy, legacyCallback.href), "/account");
+      assert.equal(
+        (await (await legacy.request.get(`${issuer}/get-session`)).json()).user.email,
+        `${name}@example.com`,
+      );
+      assert.deepEqual(
+        (await loginEvents()).map((event) => event.requestId),
+        [callbacks.get(legacy)],
+      );
       await legacy.context().close();
     }
     if (provider === "discord") {
@@ -522,86 +530,54 @@ try {
       assert.equal(await finish(anon, missingIssuer.href), loginFailure);
       assert.equal(await session(), null);
     }
+    const prior = (await loginEvents()).length;
+    assert.equal(prior, provider === "github" ? 1 : 0);
     const cb = await social(anon, provider);
-    const mfa = methods.get(current);
-    if (provider === "github") assert(mfa);
-    assert.equal(await finish(anon, cb), mfa ? "/mfa" : "/account");
-    const callbackId = callbacks.get(anon);
-    let loginId = callbackId;
-    if (mfa) {
-      assert.equal(await session(), null);
-      assert(
-        (await recent()).some(
-          (event) =>
-            event.action === "identity.challenge" &&
-            event.target === link.id &&
-            event.provider === provider &&
-            event.requestId === callbackId,
-        ),
+    assert.equal(await finish(anon, cb), "/account");
+    const loginId = callbacks.get(anon);
+    assert(loginId);
+    assert(
+      !(await recent()).some(
+        (event) => event.action === "identity.challenge" && event.target === link.id,
+      ),
+    );
+    assert.equal((await loginEvents()).length, prior + 1);
+    if (provider === "github" || provider === "discord") {
+      // 同一账号另开密码登录窗口，仍需两步验证。失败或恢复码成功都不能计为第三方登录。
+      const mfa = methods.get(current);
+      assert(mfa);
+      const other = await login(name, password, false);
+      const passwordSession = async () => (await other.request.get(`${issuer}/get-session`)).json();
+      assert.equal(await passwordSession(), null);
+      const otp = provider === "github";
+      const wrong = await other.request.post(
+        `${issuer}/two-factor/${otp ? "verify-totp" : "verify-backup-code"}`,
+        {
+          headers: { Origin: origin },
+          data: { code: otp ? "invalid" : "not-a-recovery-code" },
+        },
       );
-      assert.equal((await loginEvents()).length, 0);
-      const github = provider === "github";
-      if (github) {
-        // 两个 GitHub 挑战未完成时，同一账号另开一个密码登录窗口，不能认作 GitHub 登录。
-        const other = await login(name, password, false);
-        const passwordFactor = await other.request.post(`${issuer}/two-factor/verify-backup-code`, {
-          headers: { Origin: origin },
-          data: { code: mfa.backupCodes[0] },
-        });
-        assert.equal(passwordFactor.status(), 200);
-        await other.context().close();
-        const wrong = await anon.request.post(`${issuer}/two-factor/verify-totp`, {
-          headers: { Origin: origin },
-          data: { code: "invalid" },
-        });
-        assert(!wrong.ok());
-        const attempt = await failure(wrong.headers()["x-request-id"], "factor_invalid", 401);
-        assert.equal(attempt.provider, "github");
-        assert.equal(attempt.target, callbackId);
-        assert.equal(attempt.failure.step, "totp");
-        const ownActivity = (await get(current, "security")).activity;
-        assert(
-          ownActivity.some(
-            (e: Entry) =>
-              e.action === "identity.login.failed" &&
-              e.provider === "github" &&
-              e.result === "denied",
-          ),
-        );
-        assert(!JSON.stringify(ownActivity).includes(callbackId ?? "missing"));
-        assert.equal(await session(), null);
-        assert.equal((await loginEvents()).length, 0);
-      }
-      if (provider === "discord") {
-        const wrong = await anon.request.post(`${issuer}/two-factor/verify-backup-code`, {
-          headers: { Origin: origin },
-          data: { code: "not-a-recovery-code" },
-        });
-        const attempt = await failure(wrong.headers()["x-request-id"], "factor_invalid", 401);
-        assert.equal(attempt.provider, provider);
-        assert.equal(attempt.target, callbackId);
-        assert.equal(attempt.failure.step, "backup_code");
-        assert.equal(await session(), null);
-      }
-      const code = github ? await totp(mfa.totpURI) : mfa.backupCodes[index];
-      assert(code);
-      const verify = github ? "verify-totp" : "verify-backup-code";
-      const complete = await anon.request.post(`${issuer}/two-factor/${verify}`, {
+      assert(!wrong.ok());
+      const attempt = await failure(wrong.headers()["x-request-id"], "factor_invalid", 401);
+      assert.equal(attempt.failure.step, otp ? "totp" : "backup_code");
+      assert(!attempt.provider && !attempt.actor && attempt.target !== loginId);
+      assert.equal(await passwordSession(), null);
+      const complete = await other.request.post(`${issuer}/two-factor/verify-backup-code`, {
         headers: { Origin: origin },
-        data: { code },
+        data: { code: mfa.backupCodes[0] },
       });
       assert.equal(complete.status(), 200);
-      loginId = complete.headers()["x-request-id"];
-      assert(loginId && loginId !== callbackId);
+      assert.equal((await passwordSession()).user.email, `${name}@example.com`);
+      assert((await get(other, "security")).confirmed);
       assert(
         (await recent()).some(
           (event) =>
-            event.action === `/two-factor/${verify}` &&
-            event.requestId === loginId &&
-            event.result === "ok" &&
-            event.target === callbackId,
+            event.action === "/two-factor/verify-backup-code" &&
+            event.requestId === complete.headers()["x-request-id"] &&
+            event.result === "ok",
         ),
       );
+      await other.context().close();
     }
     assert.equal((await session()).user.email, `${name}@example.com`);
     assert.equal(await finish(anon, cb), loginFailure);
@@ -612,7 +588,8 @@ try {
       "identity.callback.failed",
     );
     assert.equal(replay.actor, null);
-    const events = await loginEvents();
+    assert.equal((await loginEvents()).length, prior + 1);
+    const events = (await loginEvents()).filter((event) => event.requestId === loginId);
     assert.equal(events.length, 1);
     assert.equal(events[0]?.requestId, loginId);
     assert.equal(events[0]?.provider, provider);
@@ -624,9 +601,16 @@ try {
       ),
     );
     if (provider === "github") {
+      // 兼容回调与常规回调各登录成功一次。页面必须恰好有两条记录。
+      assert.notEqual(loginId, callbacks.get(legacy));
       await anon.goto(`${origin}/security`);
-      await anon.getByText("GitHub 登录成功", { exact: true }).waitFor();
-      await anon.getByText("GitHub 登录失败（动态码验证）", { exact: true }).waitFor();
+      const successes = anon.getByText("GitHub 登录成功", { exact: true });
+      await successes.nth(1).waitFor();
+      assert.equal(await successes.count(), 2);
+      assert.equal(
+        await anon.getByText("GitHub 登录失败（动态码验证）", { exact: true }).count(),
+        0,
+      );
     }
     const list = (await get(current, "external")).rows;
     assert.equal(list.length, 1);
@@ -667,9 +651,7 @@ try {
   console.log(
     "PASS login denials by origin, conflicts, callbacks, invalid TOTP, replay and user attribution",
   );
-  console.log(
-    "PASS linked login audit after MFA, direct login, password isolation and callback correlation",
-  );
+  console.log("PASS direct linked login audit, password MFA isolation and callback correlation");
   console.log(
     "PASS P10 GitHub, Google, Discord and Telegram fixtures, consent denial, PKCE, issuer, subject, nonce, explicit binding, no email merge, isolated callback, TOTP, recovery codes, replay and unlink",
   );

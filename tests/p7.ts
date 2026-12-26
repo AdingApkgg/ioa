@@ -85,14 +85,18 @@ async function rejectedChanges(browser: Browser, mode: "incorrect" | "expired" |
         ),
         /UPDATE 1/,
       );
+      const newPassword = randomBytes(20).toString("hex");
       assert.equal(
-        (
-          await post(p, "v1/security/password", {
-            password,
-            newPassword: randomBytes(20).toString("hex"),
-          })
-        ).status(),
+        (await post(p, "v1/security/password", { password: "incorrect", newPassword })).status(),
         403,
+      );
+      assert.equal(
+        (await post(p, "v1/security/password", { password, newPassword })).status(),
+        200,
+      );
+      assert.equal((await p.request.get(`${origin}/api/v1/me`)).status(), 401);
+      console.log(
+        "PASS old session can change password with the correct current password, then revoked",
       );
     }
     console.log("PASS P7 rejected email change", mode, "and retained original account");

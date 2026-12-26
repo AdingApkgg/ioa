@@ -67,6 +67,7 @@ async function staff(
   const password = required("DEMO_PASSWORD");
   const page = await login(`staff-${role}`, password, false);
   assert.equal((await call(page, "admin/operations")).status(), 403);
+  assert.equal((await call(page, "workspace/admin")).status(), 403);
   const keys = await enroll(page, password);
   await assign(role);
   assert.equal((await call(page, "me")).status(), 401);
@@ -183,7 +184,23 @@ export async function platformTests(
   const reviewer = await staff(login, "reviewer");
   const ops = await staff(login, "ops");
   const auditor = await staff(login, "auditor");
+  const reviewScreen = await ok(reviewer, "workspace/admin");
+  assert.equal(reviewScreen.extra, null);
+  assert(Array.isArray(reviewScreen.queue) && reviewScreen.data.role === "reviewer");
   for (const page of [ops, auditor]) {
+    const view = await ok(page, "workspace/admin");
+    assert.deepEqual(view.queue, []);
+    for (const field of ["profiles", "applications", "versions", "members", "grants", "devices"])
+      assert.deepEqual(view.data[field], []);
+    if (page === ops) {
+      assert.deepEqual(view.extra.recent, []);
+      assert.deepEqual(view.extra.history, []);
+    } else {
+      assert.equal(view.extra.health, null);
+      assert.deepEqual(view.extra.mailQuality, []);
+      assert.deepEqual(view.extra.failures, []);
+    }
+    assert.equal((await call(page, "workspace/developer")).status(), 403);
     assert.equal((await call(page, "admin/reviews")).status(), 403);
     assert.equal((await call(page, "admin/reviews", { id: machine.id })).status(), 403);
   }
@@ -243,6 +260,7 @@ export async function platformTests(
     });
   await assign("auditor", true);
   assert.equal((await call(auditor, "admin/operations")).status(), 401);
+  assert.equal((await call(auditor, "workspace/admin")).status(), 401);
   const service = await ok(ops, "admin/operations");
   assert(service.health && !service.recent.length && !service.history.length);
   assert.equal(

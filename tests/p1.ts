@@ -200,17 +200,18 @@ try {
   assert((await post(admin, "auth/sign-out", {})).ok());
   await admin.goto(`${origin}/admin`);
   await admin.waitForURL(`${origin}/login#admin`);
+  const factorRequests: string[] = [];
+  const monitor = (request: import("playwright").Request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/mfa" || path.startsWith("/api/auth/two-factor/")) factorRequests.push(path);
+  };
+  admin.on("request", monitor);
   await button(admin, "使用通行密钥登录");
-  await heading(admin, "验证管理员身份");
-  const blocked = await admin.request.get(`${origin}/api/v1/admin/reviews`);
-  assert.equal(blocked.status(), 403);
-  assert.equal((await blocked.json()).error, "mfa_required");
-  await fill(admin, "动态验证码", await totp(enrollment.totpURI));
-  await button(admin, "验证并进入后台");
   await admin.waitForURL(`${origin}/admin`);
   await admin.getByText("当前没有待审核的开发者。").waitFor();
   assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 200);
-  console.log("PASS admin passkey prompts TOTP, API denies before verification, returns to admin");
+  assert.deepEqual(factorRequests, []);
+  console.log("PASS admin passkey enters dashboard without a second prompt");
   await login(member, "traveler@example.com", required("DEMO_PASSWORD"));
   assert.equal((await post(dev, "v1/admin/developers", { reason: "test" })).status(), 403);
   assert.equal((await post(dev, "v1/developer/apps", { name })).status(), 403);
@@ -240,21 +241,33 @@ try {
   const sid = hash(loginSession.id);
   const sql = (text: string) =>
     compose("exec", "-T", "postgres", "psql", "-U", "ioa", "-v", "ON_ERROR_STOP=1", "-Atc", text);
-  // 隔离库模拟隔夜登录和短期凭证过期，后台应继续可用，个人敏感操作仍须近期验证。
+  // 隔离库模拟两天前的登录。既不需要 Valkey 短时标记，也不应因会话年龄阻止操作。
   const match = (field: string) => `encode(sha256(convert_to(${field},'UTF8')),'hex')='${sid}'`;
-  const age = "now()-interval '1 day'";
+  const age = "now()-interval '2 days'";
   await sql(`update session set created_at=${age} where ${match("id")};
     update ioa_staff_session set created_at=${age} where ${match("session_id")}`);
   assert.equal(
-    Number(await compose("exec", "-T", "valkey", "valkey-cli", "DEL", `ioa:mfa:${sid}`)),
-    1,
+    Number(await compose("exec", "-T", "valkey", "valkey-cli", "EXISTS", `ioa:mfa:${sid}`)),
+    0,
   );
   const state = await (await admin.request.get(`${origin}/api/v1/security`)).json();
-  assert.equal(state.confirmed, false);
+  assert.equal(state.confirmed, true);
   assert.equal(state.staffVerified, true);
-  const sensitive = await post(admin, "v1/developer/claim", {});
-  assert.equal(sensitive.status(), 403);
-  assert.equal((await sensitive.json()).error, "mfa_required");
+  assert.equal((await post(admin, "v1/security/export", { password: "incorrect" })).status(), 403);
+  assert.equal(
+    (await post(admin, "v1/security/export", { password: required("REVIEW_PASSWORD") })).status(),
+    200,
+  );
+  assert.equal(
+    (
+      await admin.request.get(`${issuer}/passkey/generate-register-options`, {
+        headers: { Origin: origin, "X-IOA-Intent": "webauthn" },
+      })
+    ).status(),
+    200,
+  );
+  assert.deepEqual(factorRequests, []);
+  admin.off("request", monitor);
   await view(admin, "/admin");
   await fill(admin.locator(".sheet").first(), "审核意见", "身份已核对");
   await button(admin, "通过");
@@ -266,13 +279,15 @@ try {
   assert.equal(remaining.trim(), "0");
   assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 401);
   await login(admin, "operator-a@example.com", required("REVIEW_PASSWORD"));
+  assert.equal((await admin.request.get(`${origin}/api/v1/admin/reviews`)).status(), 401);
+  assert.equal(await (await admin.request.get(`${issuer}/get-session`)).json(), null);
   const verified = await post(admin, "auth/two-factor/verify-totp", {
     code: await totp(enrollment.totpURI),
   });
   assert.equal(verified.status(), 200);
   await view(admin, "/admin");
   console.log(
-    "PASS overnight admin read and review, sensitive action denied, logout clears proof, TOTP login enters directly",
+    "PASS aged admin read, review and password-protected export, logout clears proof, password still requires TOTP",
   );
   await dev.reload();
   await fill(dev, "应用名称", name);

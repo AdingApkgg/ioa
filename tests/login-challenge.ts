@@ -2,6 +2,61 @@ import { strict as assert } from "node:assert";
 import type { Browser } from "playwright";
 import { origin } from "../packages/config";
 
+// 暂停入口脚本，确认浏览器不用等 React 执行就能请求登录数据和当前路由。
+export async function checkInitialLoad(browser: Browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const registration = "/api/v1/registration";
+  const session = "/api/auth/get-session";
+  const calls: string[] = [];
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  try {
+    page.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.startsWith("/api/")) calls.push(path);
+    });
+    await page.route("**/assets/entry.client-*.js", async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const [doc, config, current, route] = await Promise.all([
+      page.goto(`${origin}/login`, { waitUntil: "commit" }),
+      page.waitForResponse(origin + registration),
+      page.waitForResponse(origin + session),
+      page.waitForResponse((r) => /\/assets\/login-[\w-]+\.js$/.test(r.url())),
+      page.waitForRequest("**/assets/entry.client-*.js"),
+    ]);
+    assert(doc);
+    for (const r of [doc, config, current]) {
+      assert.equal(r.status(), 200);
+      assert.match(r.headers()["cache-control"] ?? "", /no-store/);
+    }
+    assert.match(route.headers()["cache-control"] ?? "", /immutable/);
+    for (const r of [doc, route])
+      assert.match(r.headers()["content-encoding"] ?? "", /^(?:br|gzip)$/);
+    assert.equal(await page.locator(".social-options").count(), 0);
+    resume();
+    await page.locator(".social-options button").first().waitFor();
+    assert.deepEqual([...calls].sort(), [registration, session].sort());
+    assert(await page.evaluate(() => !window.__ioaTake));
+    const refreshed = page.waitForResponse(origin + session);
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+    );
+    assert.equal((await refreshed).status(), 200);
+    assert.equal(calls.length, 3);
+    console.log(
+      "PASS parallel login data before hydration, compressed assets, no-store and fresh session on return",
+    );
+  } finally {
+    resume();
+    await page.context().close();
+  }
+}
+
 // 仅在隔离浏览器中控制组件完成的时机，不依赖外网，也不修改服务端的验证规则。
 export async function checkLoginChallenge(browser: Browser) {
   const page = await browser.newPage({ viewport: { width: 390, height: 830 } });

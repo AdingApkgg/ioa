@@ -36,11 +36,11 @@ async function checkMailQuality(admin: Page, sql: (text: string) => Promise<stri
     mobile.setDefaultTimeout(8000);
     await mobile.setViewportSize({ width: 320, height: 740 });
     const [response] = await Promise.all([
-      mobile.waitForResponse(`${origin}/api/v1/admin/operations`),
+      mobile.waitForResponse(`${origin}/api/v1/workspace/admin`),
       mobile.goto(`${origin}/admin`),
     ]);
     assert.equal(response.status(), 200);
-    const { mailQuality } = await response.json();
+    const { mailQuality } = (await response.json()).extra;
     const privateData = /@|p2-quality-|[a-f0-9]{64}|recipient|receipt|jobId|messageId|envelope/i;
     assert(Array.isArray(mailQuality) && !privateData.test(JSON.stringify(mailQuality)));
     const outlook = mailQuality.find((r) => r.group === "outlook" && r.provider === "brevo");

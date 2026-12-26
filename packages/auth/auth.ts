@@ -47,16 +47,6 @@ export const machineReview = new AsyncLocalStorage<string | null>();
 // 只接受已在同一次服务器调用中核验过的绑定。HTTP 网关不开放内部入口。
 export const linkedLogin = new AsyncLocalStorage<string>();
 const linkedPath = "/ioa-linked-login";
-const secondFactor = twoFactor({
-  issuer: "iOA",
-  backupCodeOptions: { storeBackupCodes: "encrypted" },
-});
-// Better Auth 默认只匹配自身的登录端点。将绑定登录交给同一个二次验证处理器。
-for (const hook of secondFactor.hooks.after) {
-  const matches = hook.matcher;
-  hook.matcher = (ctx) =>
-    matches(ctx) || (ctx.path === linkedPath && matches({ ...ctx, path: "/sign-in/email" }));
-}
 export const auth = betterAuth({
   appName: "iOA",
   baseURL: origin,
@@ -130,10 +120,12 @@ export const auth = betterAuth({
   },
   disabledPaths: ["/token"],
   telemetry: { enabled: false },
-  session: { storeSessionInDatabase: true, cookieCache: { enabled: false } },
+  // 关闭独立的登录新鲜度检查。会话本身仍按 Better Auth 的有效期与撤销规则处理。
+  session: { storeSessionInDatabase: true, cookieCache: { enabled: false }, freshAge: 0 },
   plugins: [
     jwt({ disableSettingJwtHeader: true }),
-    secondFactor,
+    // 使用默认匹配规则。密码登录需要第二步，已绑定的外部身份和通行密钥直接签发会话。
+    twoFactor({ issuer: "iOA", backupCodeOptions: { storeBackupCodes: "encrypted" } }),
     {
       id: "ioa-linked-login",
       endpoints: {

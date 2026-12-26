@@ -155,10 +155,7 @@ function Credentials({ email }: { email: string }) {
         <KeyRound />
         密码与邮箱
       </h2>
-      <p>
-        请在登录后 10
-        分钟内操作。已开启两步验证的账号还需近期验证。修改成功后，所有设备都将退出，应用需要重新授权。
-      </p>
+      <p>修改密码或主邮箱需要验证当前密码。修改成功后，所有设备都将退出，应用需要重新授权。</p>
       <details>
         <summary>修改密码</summary>
         <Task
@@ -449,7 +446,7 @@ function Aliases({ email, info }: { email: string; info: Overview }) {
             </>
           ) : (
             <>
-              <p>请在登录后 10 分钟内操作。已开启两步验证的账号还需近期验证。</p>
+              <p>请输入当前密码，确认本次邮箱变更。</p>
               {action.kind === "start" ? (
                 <>
                   <p>每 60 秒可发送一次。发送后，上次添加备用邮箱或换绑主邮箱的验证码将失效。</p>
@@ -691,19 +688,17 @@ export function Security({
               两步验证
             </h2>
             <span className="pill">
-              {info.enabled
-                ? info.confirmed
-                  ? "已验证"
-                  : info.staffVerified
-                    ? "后台已验证"
-                    : "已开启"
-                : "未开启"}
+              {info.enabled ? (info.confirmed ? "已验证" : "已开启") : "未开启"}
             </span>
           </div>
           <p>
-            登录后使用身份验证器生成 6
-            位动态码。管理后台每次登录只需验证一次，领取应用密钥仍需近期验证。
+            开启后，用密码登录时需输入动态码或恢复码。使用通行密钥或已绑定的外部账号登录，可直接进入账号中心和有权限的管理后台。
           </p>
+          {info.enabled && !info.confirmed && (
+            <p className="notice">
+              当前会话缺少验证记录。可在此验证一次，或退出后用通行密钥或已绑定的外部账号登录。
+            </p>
+          )}
           {!info.enabled && !setup && (
             <Task
               password
@@ -717,7 +712,7 @@ export function Security({
             />
           )}
           {setup && !info.enabled && <TotpSetup setup={setup} />}
-          {(setup || info.enabled) && (
+          {(setup || (info.enabled && !info.confirmed)) && (
             <Task
               title="验证动态码"
               run={async (data) => {
@@ -868,9 +863,7 @@ export function Security({
             <FileDown />
             资料与隐私
           </h2>
-          <p>
-            导出资料、设备、授权和应用信息。已开启两步验证时，请先验证动态码。安全日志保留 90 天。
-          </p>
+          <p>验证当前密码后可导出资料、设备、授权和应用信息。安全日志保留 90 天。</p>
           <Task
             title="导出个人数据"
             password

@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { auth } from "../../packages/auth/auth";
 import { email, hash, Problem } from "../../packages/auth/review";
 import { isSocialProvider } from "../../packages/auth/social";
+import { permissions } from "../../packages/auth/staff";
 import { origin as base, mailDisabled, origin } from "../../packages/config";
 import { deviceDecision } from "./device";
 import { externalAction, finishLink, links } from "./external";
@@ -19,7 +20,7 @@ import {
   passwordCheck,
   privateAction,
   securityOverview,
-  strong,
+  sessionConfirmed,
 } from "./security";
 import { availableProviders, startSocial } from "./social";
 import { teamAction, teamOverview } from "./team";
@@ -51,6 +52,48 @@ export function platform(
     }
     await next();
   });
+  async function usage(userId: string, params = new URLSearchParams()) {
+    if (!(await allow(userId, "usage-read"))) throw new Problem("rate_limited", 429);
+    return params.size ? usageTrend(userId, params) : usageSummary(userId);
+  }
+
+  // 首屏一次读取会话。只组合当前页面需要的数据，后台仍逐项按角色隔离。
+  app.get("/workspace/:section", async (c) => {
+    const section = c.req.param("section");
+    const s = await account(c.req.raw);
+    const uid = s.user.id;
+    if (section === "account") {
+      const [data, mine] = await Promise.all([snapshot(s, false, "account"), myReports(uid, 30)]);
+      return c.json({ data, mine });
+    }
+    if (section === "security") {
+      const [data, extra, panel] = await Promise.all([
+        snapshot(s, false, "header"),
+        securityOverview(s),
+        links(s),
+      ]);
+      return c.json({ data, extra, panel: { ...panel, providers: availableProviders() } });
+    }
+    if (section === "developer") {
+      const data = await snapshot(s, false, "apps");
+      if (data.role && data.role !== "admin") throw new Problem("staff_only", 403);
+      // 统计有单独的读取限流。暂时不可用时，仍可管理应用。
+      const [panel, extra] = await Promise.all([teamOverview(s), usage(uid).catch(() => null)]);
+      return c.json({ data, panel, extra });
+    }
+    if (section === "admin") {
+      const role = await adminGate(s, "GET", "workspace");
+      const can = permissions(role);
+      const [data, extra, queue] = await Promise.all([
+        snapshot(s, can.review, can.review ? "apps" : "header"),
+        can.audit || can.service ? operations(role, cache) : null,
+        can.review ? reportQueue(uid) : [],
+      ]);
+      if (data.role !== role) throw new Problem("forbidden", 403);
+      return c.json({ data, extra, queue });
+    }
+    throw new Problem("not_found", 404);
+  });
   app.get("/team", async (c) => c.json(await teamOverview(await account(c.req.raw))));
   app.get("/external", async (c) =>
     c.json({ ...(await links(await account(c.req.raw))), providers: availableProviders() }),
@@ -58,7 +101,7 @@ export function platform(
   app.get("/external/callback", async (c) => {
     try {
       const s = await account(c.req.raw);
-      if (s.user.twoFactorEnabled && !(await strong(cache, s)))
+      if (s.user.twoFactorEnabled && !(await sessionConfirmed(s)))
         throw new Problem("mfa_required", 403);
       await finishLink(s, cache, new URL(c.req.url).searchParams);
       return c.redirect("/security?link=ok", 303);
@@ -85,9 +128,7 @@ export function platform(
     const role = await adminGate(s, "GET", "operations");
     return c.json(await operations(role, cache));
   });
-  app.get("/security", async (c) =>
-    c.json(await securityOverview(cache, await account(c.req.raw))),
-  );
+  app.get("/security", async (c) => c.json(await securityOverview(await account(c.req.raw))));
   app.get("/developer/traces", async (c) => {
     const s = await account(c.req.raw);
     if (!(await allow(s.user.id, "trace-read"))) throw new Problem("rate_limited", 429);
@@ -101,11 +142,7 @@ export function platform(
   });
   app.get("/developer/usage", async (c) => {
     const { user } = await account(c.req.raw);
-    if (!(await allow(user.id, "usage-read"))) throw new Problem("rate_limited", 429);
-    const params = new URL(c.req.url).searchParams;
-    return params.size
-      ? c.json(await usageTrend(user.id, params))
-      : c.json(await usageSummary(user.id));
+    return c.json(await usage(user.id, new URL(c.req.url).searchParams));
   });
   app.get("/registration", async (c) =>
     c.json({ ...(await registrationFlags(cache)), mailAvailable: !mailDisabled, ...settings }),
@@ -167,12 +204,12 @@ export function platform(
       return c.json(await deviceDecision(current, c.req.raw.headers, cache, action, body));
     }
     if (area === "team") {
-      if (!(await strong(cache, current))) throw new Problem("mfa_required", 403);
+      if (!(await sessionConfirmed(current))) throw new Problem("mfa_required", 403);
       return c.json(await teamAction(current, action, body));
     }
     if (area === "external") {
       if (!(await allow(current.user.id, "reauth"))) throw new Problem("rate_limited", 429);
-      if (current.user.twoFactorEnabled && !(await strong(cache, current)))
+      if (current.user.twoFactorEnabled && !(await sessionConfirmed(current)))
         throw new Problem("mfa_required", 403);
       await passwordCheck(c.req.raw.headers, body.password);
       if (action === "start" && body.provider !== undefined)
@@ -199,7 +236,7 @@ export function platform(
       area === "developer" &&
       (action === "claim" || action === "rotate" || action === "archive")
     ) {
-      if (!(await strong(cache, current))) throw new Problem("mfa_required", 403);
+      if (!(await sessionConfirmed(current))) throw new Problem("mfa_required", 403);
       if (action === "rotate" && !(await allow(current.user.id, "client-rotation")))
         throw new Problem("rate_limited", 429);
     }

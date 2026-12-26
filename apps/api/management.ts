@@ -46,10 +46,6 @@ function conflict(): never {
 function denied(): never {
   throw new Problem("forbidden", 403);
 }
-function recent(account: Account) {
-  if (Date.now() - account.session.createdAt.getTime() > 600000)
-    throw new Problem("reauth_required", 403);
-}
 const log = (tx: Tx, userId: string, target: string, action: string, reason?: string) =>
   tx.insert(events).values({ userId, target, action, reason });
 const { envelope: _envelope, secretUntil: _until, ...visible } = getTableColumns(revisions);
@@ -72,64 +68,83 @@ function independentRevision(uid: string) {
   );
 }
 
-export async function snapshot(account: Account, admin = false) {
+// 整体快照保留给导出和既有 API。页面只查实际展示的数据。
+export async function snapshot(
+  account: Account,
+  admin = false,
+  view: "full" | "account" | "apps" | "header" = "full",
+) {
+  const personal = view === "full" || view === "account";
+  const catalog = view === "full" || view === "apps";
   const uid = account.user.id;
   const role = await staffRole(uid);
   const staff = !!role;
   if (admin && !permissions(role).review) denied();
   const own = admin ? ne(apps.userId, uid) : eq(apps.userId, uid);
   const [profiles, applications, versions, members, grants, devices] = await Promise.all([
-    db
-      .select()
-      .from(developers)
-      .where(
-        admin ? and(ne(developers.userId, uid), ordinaryApplicant) : eq(developers.userId, uid),
-      ),
-    db
-      .select({ ...getTableColumns(apps), publisher: effectiveDevelopers.publisher })
-      .from(apps)
-      .leftJoin(effectiveDevelopers, eq(effectiveDevelopers.userId, apps.userId))
-      .where(own)
-      .orderBy(desc(apps.createdAt)),
-    db
-      .select({ ...visible, perMinute: quotas.perMinute, quotaVersion: quotas.version })
-      .from(revisions)
-      .innerJoin(apps, eq(apps.id, revisions.appId))
-      .leftJoin(
-        quotas,
-        and(
-          eq(quotas.appId, apps.id),
-          eq(quotas.environment, revisions.environment),
-          eq(quotas.userId, apps.userId),
-        ),
-      )
-      .where(admin ? and(own, independentRevision(uid)) : own)
-      .orderBy(desc(revisions.createdAt)),
-    db
-      .select({ appId: testers.appId, userId: testers.userId, email: user.email })
-      .from(testers)
-      .innerJoin(apps, eq(testers.appId, apps.id))
-      .innerJoin(user, eq(testers.userId, user.id))
-      .where(eq(apps.userId, uid)),
-    db
-      .select({
-        id: oauthConsent.id,
-        revisionId: revisions.id,
-        icon: revisions.icon,
-        canReport: sql<boolean>`${apps.userId} <> ${uid} and ${revisions.status}='active'`,
-        name: apps.name,
-        environment: revisions.environment,
-        scopes: oauthConsent.scopes,
-        paused: apps.paused,
-      })
-      .from(oauthConsent)
-      .innerJoin(revisions, eq(revisions.clientId, oauthConsent.clientId))
-      .innerJoin(apps, eq(apps.id, revisions.appId))
-      .where(eq(oauthConsent.userId, uid)),
-    db
-      .select({ id: session.id, agent: session.userAgent, expires: session.expiresAt })
-      .from(session)
-      .where(eq(session.userId, uid)),
+    catalog
+      ? db
+          .select()
+          .from(developers)
+          .where(
+            admin ? and(ne(developers.userId, uid), ordinaryApplicant) : eq(developers.userId, uid),
+          )
+      : [],
+    catalog
+      ? db
+          .select({ ...getTableColumns(apps), publisher: effectiveDevelopers.publisher })
+          .from(apps)
+          .leftJoin(effectiveDevelopers, eq(effectiveDevelopers.userId, apps.userId))
+          .where(own)
+          .orderBy(desc(apps.createdAt))
+      : [],
+    catalog
+      ? db
+          .select({ ...visible, perMinute: quotas.perMinute, quotaVersion: quotas.version })
+          .from(revisions)
+          .innerJoin(apps, eq(apps.id, revisions.appId))
+          .leftJoin(
+            quotas,
+            and(
+              eq(quotas.appId, apps.id),
+              eq(quotas.environment, revisions.environment),
+              eq(quotas.userId, apps.userId),
+            ),
+          )
+          .where(admin ? and(own, independentRevision(uid)) : own)
+          .orderBy(desc(revisions.createdAt))
+      : [],
+    catalog && (!admin || view === "full")
+      ? db
+          .select({ appId: testers.appId, userId: testers.userId, email: user.email })
+          .from(testers)
+          .innerJoin(apps, eq(testers.appId, apps.id))
+          .innerJoin(user, eq(testers.userId, user.id))
+          .where(eq(apps.userId, uid))
+      : [],
+    personal
+      ? db
+          .select({
+            id: oauthConsent.id,
+            revisionId: revisions.id,
+            icon: revisions.icon,
+            canReport: sql<boolean>`${apps.userId} <> ${uid} and ${revisions.status}='active'`,
+            name: apps.name,
+            environment: revisions.environment,
+            scopes: oauthConsent.scopes,
+            paused: apps.paused,
+          })
+          .from(oauthConsent)
+          .innerJoin(revisions, eq(revisions.clientId, oauthConsent.clientId))
+          .innerJoin(apps, eq(apps.id, revisions.appId))
+          .where(eq(oauthConsent.userId, uid))
+      : [],
+    personal
+      ? db
+          .select({ id: session.id, agent: session.userAgent, expires: session.expiresAt })
+          .from(session)
+          .where(eq(session.userId, uid))
+      : [],
   ]);
   return {
     staff,
@@ -335,7 +350,6 @@ export async function develop(
     }
     if (app.archivedAt) conflict();
     if (path === "archive") {
-      recent(account);
       if (!owner || data.confirm !== app.name) throw new Problem("archive_denied", 403);
       const reason = field(data.reason, 150);
       await retireAccess(tx, app.id);
@@ -428,7 +442,6 @@ export async function develop(
       return { ok: true };
     }
     if (path === "rotate") {
-      recent(account);
       if (v.kind !== "web" && v.kind !== "machine") throw new Problem("invalid_client");
       if (
         v.status !== "active" ||
@@ -467,7 +480,6 @@ export async function develop(
       return { secret, credentialVersion };
     }
     if (path === "claim") {
-      recent(account);
       if (
         v.status !== "active" ||
         !v.envelope ||
@@ -488,8 +500,7 @@ export async function develop(
 }
 
 export async function review(account: Account, headers: Headers, path: string, data: Input) {
-  // 管理接口由 adminGate 检查角色和本次登录的两步验证。
-  // 开发者领取、轮换与归档仍需近期登录。
+  // 管理接口由 adminGate 检查角色和本次登录的验证结果。
   const uid = account.user.id;
   if (!allowedAdmin(await staffRole(uid), "POST", path)) denied();
   const reason = field(data.reason, 180);

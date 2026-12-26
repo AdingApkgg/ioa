@@ -12,7 +12,7 @@ export async function factor(path: string, data?: Record<string, unknown>) {
       r.status === 429
         ? "验证次数过多，请稍后重试。"
         : r.status === 403
-          ? "请重新登录，并在安全设置中验证身份。"
+          ? "请检查当前密码和登录状态后重试。"
           : "验证失败，请检查密码或验证码。",
     );
   return r.json();

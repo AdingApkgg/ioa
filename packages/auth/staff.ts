@@ -31,6 +31,7 @@ export function allowedAdmin(
   operation?: unknown,
 ) {
   const p = permissions(role);
+  if (method === "GET" && action === "workspace") return p.review || p.audit || p.service;
   if (method === "GET")
     return action === "reviews" || action === "reports"
       ? p.review

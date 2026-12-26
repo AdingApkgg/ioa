@@ -67,8 +67,8 @@ export const operators = pgTable("ioa_operator", {
   userId: text("user_id").primaryKey(),
   createdAt: time(),
 });
-// 不存令牌。验证只跟随当前登录，会话注销或撤销时同步删除。
-export const staffSessions = pgTable("ioa_staff_session", {
+// 沿用已有物理表，保存本次登录的验证状态。它不授予角色，注销或撤销会话时级联清除。
+export const verifiedSessions = pgTable("ioa_staff_session", {
   sessionId: text("session_id")
     .primaryKey()
     .references(() => session.id, { onDelete: "cascade" }),

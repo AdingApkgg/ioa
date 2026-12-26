@@ -20,6 +20,8 @@ describe("P5", () => {
   it("后台默认拒绝且职责分离", () => {
     for (const role of [null, "admin", "reviewer", "ops", "auditor"] as const) {
       expect(allowedAdmin(role, "POST", "new")).toBe(false);
+      expect(allowedAdmin(role, "GET", "workspace")).toBe(role !== null);
+      expect(allowedAdmin(role, "POST", "workspace")).toBe(false);
       expect(allowedAdmin(role, "GET", "reviews")).toBe(role === "admin" || role === "reviewer");
       expect(allowedAdmin(role, "POST", "moderate", "ban")).toBe(role === "admin");
       expect(allowedAdmin(role, "POST", "moderate", "retry")).toBe(

@@ -14,7 +14,7 @@ type Current = typeof auth.$Infer.Session;
 type Input = Record<string, unknown>;
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Purpose = "email" | "alias";
-const fresh = 600_000;
+const emailCodeLifetimeMs = 600_000;
 const code = () => String(randomInt(10_000_000, 100_000_000));
 const secondary = (uid: string) =>
   and(eq(emailAddresses.userId, uid), eq(emailAddresses.primary, false));
@@ -30,7 +30,6 @@ async function aliasLimitReached(source: Pick<Tx, "$count">, uid: string) {
 }
 
 async function verifyCurrent(s: Current, data: Input, changePassword: boolean) {
-  if (Date.now() - s.session.createdAt.getTime() > fresh) throw new Problem("reauth_required", 403);
   const { password, newPassword } = data;
   if (typeof password !== "string" || !password || password.length > 128)
     throw new Problem("invalid_password");
@@ -99,7 +98,7 @@ async function start(tx: Tx, s: Current, to: string, purpose: Purpose, requestId
   while (newCode === oldCode) newCode = code();
   const binding = bindingFor(s, id, to, purpose);
   const digest = `${binding}.${mailProof(required("IOA_MAIL_KEY"), binding, oldCode, newCode)}`;
-  const row = { address, digest, expires: new Date(Date.now() + fresh) };
+  const row = { address, digest, expires: new Date(Date.now() + emailCodeLifetimeMs) };
   await tx
     .insert(challenges)
     .values(row)

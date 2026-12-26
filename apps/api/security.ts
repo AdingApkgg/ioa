@@ -15,7 +15,7 @@ import {
   externalLinks,
   holds,
   outbox,
-  staffSessions,
+  verifiedSessions,
 } from "../../packages/db/platform";
 import { passkey, session, user } from "../../packages/db/schema";
 import { changeCredentials } from "./credentials";
@@ -32,22 +32,31 @@ import { teamOverview } from "./team";
 type Current = typeof auth.$Infer.Session;
 type Input = Record<string, unknown>;
 const deny = () => Response.json({ error: "forbidden" }, { status: 403 });
-const mfaKey = (s: Current) => `ioa:mfa:${hash(s.session.id)}`;
-export async function strong(cache: RedisClient, s: Current) {
-  return !!s.user.twoFactorEnabled && !!(await cache.send("GET", [mfaKey(s)]));
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+// 只在服务端确认本次登录方式成功后写入。账号仍须已启用两步验证才能使用受限功能。
+export async function confirmSession(tx: Tx, s: Current) {
+  if (!s.user.twoFactorEnabled) return;
+  await tx
+    .insert(verifiedSessions)
+    .values({ sessionId: s.session.id, userId: s.user.id })
+    .onConflictDoNothing();
 }
-async function staffVerified(s: Current) {
+export async function sessionConfirmed(s: Current) {
   if (!s.user.twoFactorEnabled) return false;
   const [match] = await db
-    .select({ id: staffSessions.sessionId })
-    .from(staffSessions)
-    .where(and(eq(staffSessions.sessionId, s.session.id), eq(staffSessions.userId, s.user.id)));
+    .select({ id: verifiedSessions.sessionId })
+    .from(verifiedSessions)
+    .where(
+      and(eq(verifiedSessions.sessionId, s.session.id), eq(verifiedSessions.userId, s.user.id)),
+    );
   return !!match;
 }
 export async function adminGate(s: Current, method: string, action: string, operation?: unknown) {
   const role = await staffRole(s.user.id);
   if (!role || !allowedAdmin(role, method, action, operation)) throw new Problem("forbidden", 403);
-  if (!(await staffVerified(s))) throw new Problem("mfa_required", 403);
+  if (action === "workspace" && !s.user.twoFactorEnabled)
+    throw new Problem("mfa_setup_required", 403);
+  if (!(await sessionConfirmed(s))) throw new Problem("mfa_required", 403);
   return role;
 }
 export async function passwordCheck(headers: Headers, password: unknown) {
@@ -56,15 +65,15 @@ export async function passwordCheck(headers: Headers, password: unknown) {
   const result = await auth.api.verifyPassword({ headers, body: { password } }).catch(() => null);
   if (!result?.status) throw new Problem("reauth_required", 403);
 }
-async function resultSession(res: Response, req: Request, requireNew = false) {
-  const cookies = res.headers
-    .getSetCookie()
-    .map((s) => s.split(";")[0] ?? "")
-    .filter((s) => !s.endsWith("="));
+// 需要新会话时仅检查这次响应实际签发的 Cookie，不能回退到浏览器带来的其他会话。
+export async function issuedSession(res: Response) {
   const name = (await auth.$context).authCookies.sessionToken.name;
-  const cookie = cookies.find((c) => c.startsWith(`${name}=`));
-  if (requireNew && !cookie) return null;
-  return auth.api.getSession({ headers: cookie ? new Headers({ cookie }) : req.headers });
+  const cookies = res.headers.getSetCookie().filter((v) => v.startsWith(`${name}=`));
+  const [cookie] = cookies;
+  if (!cookie || cookies.length !== 1 || cookie.startsWith(`${name}=;`)) return null;
+  const headers = new Headers({ cookie: cookie.split(";", 1)[0] ?? "" });
+  const current = await auth.api.getSession({ headers });
+  return current ? { cookie, current } : null;
 }
 export function secureAuth(
   cache: RedisClient,
@@ -145,8 +154,8 @@ export function secureAuth(
       }
     }
     if (intent && !verify && !passLogin && path !== "/passkey/generate-authenticate-options") {
-      if (!previous || Date.now() - previous.session.createdAt.getTime() > 600000) return deny();
-      if (previous.user.twoFactorEnabled && !(await strong(cache, previous))) return deny();
+      if (!previous) return deny();
+      if (previous.user.twoFactorEnabled && !(await sessionConfirmed(previous))) return deny();
       if (path === "/two-factor/enable" && previous.user.twoFactorEnabled) return deny();
       if (path === "/two-factor/disable" && (await operator(previous.user.id))) return deny();
       if (path === "/passkey/verify-registration" || path === "/passkey/delete-passkey") {
@@ -167,20 +176,17 @@ export function secureAuth(
     }
     if (req.method !== "POST") return res;
     if (login && (await res.clone().json()).twoFactorRedirect) return res;
-    const current = await resultSession(res, req, factorLogin);
-    if (factorLogin && (!current || !challengeId)) {
+    const issued = await issuedSession(res);
+    if (
+      (factorLogin && (!issued || !challengeId)) ||
+      (passLogin && (!issued || issued.current.session.id === previous?.session.id))
+    ) {
       // 插件行为改变时也不能把没有可核对会话的成功响应交给浏览器。
       return Response.json({ error: "service_unavailable" }, { status: 503 });
     }
+    const current = issued?.current ?? (await auth.api.getSession({ headers: req.headers }));
     if (!current) return res;
     const uid = current.user.id;
-    if (verify) {
-      await cache.send("SET", [mfaKey(current), "1", "EX", "600"]);
-      if (previous && !previous.user.twoFactorEnabled)
-        await db
-          .delete(session)
-          .where(and(eq(session.userId, uid), ne(session.id, current.session.id)));
-    }
     let message = "";
     if (login || passLogin || verify) {
       const device = hash(
@@ -202,13 +208,11 @@ export function secureAuth(
     const target =
       passLogin && typeof input.response?.id === "string" ? hash(input.response.id) : undefined;
     await db.transaction(async (tx) => {
-      // 只认本次完成两步验证的会话。角色仍由每次管理请求重新检查。
-      if (verify && current.user.twoFactorEnabled && (await staffRole(uid, tx))) {
+      if (verify && previous && !previous.user.twoFactorEnabled)
         await tx
-          .insert(staffSessions)
-          .values({ sessionId: current.session.id, userId: uid })
-          .onConflictDoNothing();
-      }
+          .delete(session)
+          .where(and(eq(session.userId, uid), ne(session.id, current.session.id)));
+      if (verify || passLogin) await confirmSession(tx, current);
       // 验证和登录共用本次请求 ID。验证记录的目标可反查发起挑战的回调请求。
       const callback = challengeId
         ? await recordLinkedLogin(tx, uid, challengeId, requestId)
@@ -226,17 +230,38 @@ const auditIdentity = and(
   eq(externalLinks.userId, audit.actor),
 );
 
-export async function securityOverview(cache: RedisClient, current: Current) {
+export async function securityOverview(current: Current) {
   const uid = current.user.id;
-  const keys = await db
-    .select({
-      id: passkey.id,
-      name: passkey.name,
-      credential: passkey.credentialID,
-      createdAt: passkey.createdAt,
-    })
-    .from(passkey)
-    .where(eq(passkey.userId, uid));
+  const [keys, activity, aliases, confirmed] = await Promise.all([
+    db
+      .select({
+        id: passkey.id,
+        name: passkey.name,
+        credential: passkey.credentialID,
+        createdAt: passkey.createdAt,
+      })
+      .from(passkey)
+      .where(eq(passkey.userId, uid)),
+    db
+      .select({
+        action: audit.action,
+        at: audit.createdAt,
+        issuer: externalLinks.issuer,
+        result: audit.result,
+        target: audit.target,
+      })
+      .from(audit)
+      .leftJoin(externalLinks, auditIdentity)
+      .where(eq(audit.actor, uid))
+      .orderBy(desc(audit.createdAt), desc(audit.action))
+      .limit(10),
+    db
+      .select()
+      .from(emailAddresses)
+      .where(and(eq(emailAddresses.userId, uid), eq(emailAddresses.primary, false)))
+      .orderBy(emailAddresses.email),
+    sessionConfirmed(current),
+  ]);
   const lastUses = keys.length
     ? await db
         .select({
@@ -253,32 +278,14 @@ export async function securityOverview(cache: RedisClient, current: Current) {
         )
         .groupBy(audit.target)
     : [];
-  const activity = await db
-    .select({
-      action: audit.action,
-      at: audit.createdAt,
-      issuer: externalLinks.issuer,
-      result: audit.result,
-      target: audit.target,
-    })
-    .from(audit)
-    .leftJoin(externalLinks, auditIdentity)
-    .where(eq(audit.actor, uid))
-    .orderBy(desc(audit.createdAt), desc(audit.action))
-    .limit(10);
-  const aliases = await db
-    .select()
-    .from(emailAddresses)
-    .where(and(eq(emailAddresses.userId, uid), eq(emailAddresses.primary, false)))
-    .orderBy(emailAddresses.email);
   return {
     aliases: aliases.map(({ email }) => email),
     recoveryEmail: aliases.find((row) => row.recovery)?.email ?? current.user.email,
     notificationEmail: aliases.find((row) => row.notifications)?.email ?? current.user.email,
     aliasLogin: true,
     enabled: !!current.user.twoFactorEnabled,
-    confirmed: await strong(cache, current),
-    staffVerified: await staffVerified(current),
+    confirmed,
+    staffVerified: confirmed && (await operator(uid)),
     keys: keys.map((k) => ({
       id: k.id,
       name: k.name,
@@ -315,17 +322,18 @@ export async function privateAction(
       "alias-settings",
     ].includes(action)
   ) {
-    if (s.user.twoFactorEnabled && !(await strong(cache, s)))
+    if (s.user.twoFactorEnabled && !(await sessionConfirmed(s)))
       throw new Problem("mfa_required", 403);
     return changeCredentials(cache, s, action, data, headers.get("x-request-id") ?? undefined);
   }
   if (action !== "export" && action !== "close") throw new Problem("not_found", 404);
   await passwordCheck(headers, data.password);
-  if (s.user.twoFactorEnabled && !(await strong(cache, s))) throw new Problem("mfa_required", 403);
+  if (s.user.twoFactorEnabled && !(await sessionConfirmed(s)))
+    throw new Problem("mfa_required", 403);
   const uid = s.user.id;
   if (action === "export") {
     const info = await snapshot(s);
-    const security = await securityOverview(cache, s);
+    const security = await securityOverview(s);
     await db.transaction(async (tx) => {
       await record(tx, "account.export", uid);
       await notify(tx, uid, "已导出个人资料");
@@ -409,25 +417,33 @@ export async function operations(role: StaffRole, cache: RedisClient) {
       paused: false,
       openAllowed: false,
     };
-  const queue = await db
-    .select({ state: outbox.state, total: sql<number>`count(*)::int` })
-    .from(outbox)
-    .groupBy(outbox.state);
-  const failures = await db
-    .select({ id: outbox.id, kind: outbox.kind })
-    .from(outbox)
-    .where(and(eq(outbox.state, "failed"), gt(outbox.expires, new Date())))
-    .limit(20);
+  const [queue, failures, paused] = await Promise.all([
+    db
+      .select({ state: outbox.state, total: sql<number>`count(*)::int` })
+      .from(outbox)
+      .groupBy(outbox.state),
+    db
+      .select({ id: outbox.id, kind: outbox.kind })
+      .from(outbox)
+      .where(and(eq(outbox.state, "failed"), gt(outbox.expires, new Date())))
+      .limit(20),
+    temporaryPause(cache),
+  ]);
+  const [health, mailQuality, capacity] = await Promise.all([
+    serviceHealth(cache),
+    quality(db),
+    budgets(db),
+  ]);
   return {
     recent,
     history,
     queue,
     failures,
-    health: await serviceHealth(cache),
-    mailQuality: await quality(db),
-    capacity: await budgets(db),
+    health,
+    mailQuality,
+    capacity,
     policy: can.moderate ? await policy() : null,
-    paused: await temporaryPause(cache),
+    paused,
     openAllowed: process.env.IOA_REGISTRATION === "public",
   };
 }
