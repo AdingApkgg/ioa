@@ -539,7 +539,13 @@ try {
       `missing counter ${action}`,
     );
   }
-  assert(!metrics.includes("state=") && !metrics.includes("@"));
+  // 邮件与 Webhook 有自己的 state 标签。请求指标只允许固定操作、HTTP 状态和桶边界。
+  const requestMetric =
+    /^ioa_request_ms_(?:count|sum|bucket)\{action="[a-z]+",status="[0-9]{3}"(?:,le="(?:[0-9]+|\+Inf)")?\} [0-9.]+$/;
+  for (const line of metrics.split("\n")) {
+    if (line.startsWith("ioa_request_ms_")) assert(requestMetric.test(line));
+  }
+  assert(!metrics.includes("@"));
   console.log(
     "PASS linked login audit after MFA, direct login, password isolation and callback correlation",
   );
