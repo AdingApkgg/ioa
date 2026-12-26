@@ -6,14 +6,20 @@ import { getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { auth, db, linkedLogin } from "../../packages/auth/auth";
 import { field, hash, Problem } from "../../packages/auth/review";
-import { isSocialProvider, type SocialProvider, socialProviders } from "../../packages/auth/social";
+import {
+  isSocialProvider,
+  type SocialProvider,
+  socialIssuers,
+  socialProviders,
+} from "../../packages/auth/social";
 import { origin, production, required } from "../../packages/config";
 import { record } from "../../packages/db/identity";
 import { notify } from "../../packages/db/mail";
-import { externalLinks } from "../../packages/db/platform";
+import { audit, externalLinks } from "../../packages/db/platform";
 import { user } from "../../packages/db/schema";
 import { bindIdentity } from "./external";
 import { settings } from "./launch";
+import { factorAuditId } from "./login-audit";
 import { strong } from "./security";
 
 type Current = typeof auth.$Infer.Session;
@@ -24,24 +30,24 @@ const browserCookie = (provider: SocialProvider) =>
   `${production ? "__Host-" : ""}ioa.social.${provider}`;
 const providers = {
   google: {
-    issuer: "https://accounts.google.com",
+    issuer: socialIssuers.google,
     authorize: "https://accounts.google.com/o/oauth2/v2/auth",
     token: "https://oauth2.googleapis.com/token",
   },
   github: {
     // 账号关联沿用站点标识。GitHub 授权响应中的 iss 则是授权服务器的完整地址。
-    issuer: "https://github.com",
+    issuer: socialIssuers.github,
     authorizationIssuer: "https://github.com/login/oauth",
     authorize: "https://github.com/login/oauth/authorize",
     token: "https://github.com/login/oauth/access_token",
   },
   discord: {
-    issuer: "https://discord.com",
+    issuer: socialIssuers.discord,
     authorize: "https://discord.com/oauth2/authorize",
     token: "https://discord.com/api/oauth2/token",
   },
   telegram: {
-    issuer: "https://oauth.telegram.org",
+    issuer: socialIssuers.telegram,
     authorize: "https://oauth.telegram.org/auth",
     token: "https://oauth.telegram.org/token",
   },
@@ -266,9 +272,10 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
         stage = step;
       },
     );
+    const requestId = c.req.header("x-request-id") ?? crypto.randomUUID();
     if (current) {
       stage = "binding";
-      await bindIdentity(current, o.issuer, subject);
+      await bindIdentity(current, o.issuer, subject, requestId);
       return c.redirect("/security?link=ok", 303);
     }
     stage = "linked_login";
@@ -296,15 +303,31 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
     const mfa = (await res.json()).twoFactorRedirect === true;
     // 版本升级即使改变了插件行为，也不能让启用 TOTP 的用户拿到单因素会话。
     if (!!linked.mfa !== mfa) throw new Problem("invalid_link");
-    const cookies = res.headers
-      .getSetCookie()
-      .filter((v) => (mfa ? v.includes(".two_factor=") : v.includes(".session_token=")));
-    if (!cookies.length) throw new Problem("invalid_link");
+    const ctx = await auth.$context;
+    const name = mfa ? ctx.createAuthCookie("two_factor").name : ctx.authCookies.sessionToken.name;
+    const cookies = res.headers.getSetCookie().filter((v) => v.startsWith(`${name}=`));
+    const [cookie] = cookies;
+    if (!cookie || cookies.length !== 1 || cookie.startsWith(`${name}=;`))
+      throw new Problem("invalid_link");
+    stage = "login_audit";
     await db.transaction(async (tx) => {
-      await record(tx, mfa ? "identity.challenge" : "identity.login", linked.uid, linked.id);
-      if (!mfa) await notify(tx, linked.uid, "已使用绑定的外部账号登录");
+      if (mfa) {
+        const id = factorAuditId(cookie, name);
+        if (!id) throw new Problem("invalid_link");
+        await tx.insert(audit).values({
+          id,
+          actor: linked.uid,
+          target: linked.id,
+          action: "identity.challenge",
+          result: "ok",
+          requestId,
+        });
+      } else {
+        await record(tx, "identity.login", linked.uid, linked.id, "ok", requestId);
+        await notify(tx, linked.uid, "已使用绑定的外部账号登录");
+      }
     });
-    for (const value of cookies) c.header("Set-Cookie", value, { append: true });
+    c.header("Set-Cookie", cookie, { append: true });
     return c.redirect(mfa ? "/mfa" : "/account", 303);
   } catch {
     // 只记录受控枚举，不记录外部错误正文、URL、身份、浏览器凭据或票据。

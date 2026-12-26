@@ -345,11 +345,24 @@ try {
     else assert(query.get("code"));
     return callback;
   };
+  const callbacks = new WeakMap<Page, string>();
   const finish = async (p: Page, url: string) => {
     const response = await p.request.get(url, { maxRedirects: 0 });
     assert.equal(response.status(), 303, "social callback");
+    const id = response.headers()["x-request-id"];
+    assert(id);
+    callbacks.set(p, id);
     return response.headers().location;
   };
+  type Entry = {
+    action: string;
+    result: string;
+    actor: string | null;
+    target: string | null;
+    provider?: string;
+    requestId: string;
+  };
+  const recent = async (): Promise<Entry[]> => (await get(admin, "admin/operations")).recent;
   const loginFailure = "/login#social-failed";
   const providers = [
     ["github", "https://github.com", owner, "WEB_OWNER_PASSWORD", "operator-b", 0],
@@ -398,6 +411,22 @@ try {
       assert.equal((await get(current, "external")).rows.length, 0);
     }
     assert.equal(await finish(current, binding), "/security?link=ok");
+    const link = (await get(current, "external")).rows[0];
+    assert.equal(link.issuer, expectedIssuer);
+    const loginEvents = async () =>
+      (await recent()).filter(
+        (event) => event.target === link.id && event.action === "identity.login",
+      );
+    assert(
+      (await recent()).some(
+        (event) =>
+          event.requestId === callbacks.get(current) &&
+          event.action === "identity.link" &&
+          event.target === link.id &&
+          event.provider === provider,
+      ),
+    );
+    assert.equal((await loginEvents()).length, 0);
     if (provider === "github") {
       assert.equal(await finish(legacy, legacyCallback.href), "/mfa");
       assert.equal(await (await legacy.request.get(`${issuer}/get-session`)).json(), null);
@@ -414,9 +443,38 @@ try {
     const mfa = methods.get(current);
     if (provider === "github") assert(mfa);
     assert.equal(await finish(anon, cb), mfa ? "/mfa" : "/account");
+    const callbackId = callbacks.get(anon);
+    let loginId = callbackId;
     if (mfa) {
       assert.equal(await session(), null);
+      assert(
+        (await recent()).some(
+          (event) =>
+            event.action === "identity.challenge" &&
+            event.target === link.id &&
+            event.provider === provider &&
+            event.requestId === callbackId,
+        ),
+      );
+      assert.equal((await loginEvents()).length, 0);
       const github = provider === "github";
+      if (github) {
+        // 两个 GitHub 挑战未完成时，同一账号另开一个密码登录窗口，不能认作 GitHub 登录。
+        const other = await login(name, password, false);
+        const passwordFactor = await other.request.post(`${issuer}/two-factor/verify-backup-code`, {
+          headers: { Origin: origin },
+          data: { code: mfa.backupCodes[0] },
+        });
+        assert.equal(passwordFactor.status(), 200);
+        await other.context().close();
+        const wrong = await anon.request.post(`${issuer}/two-factor/verify-totp`, {
+          headers: { Origin: origin },
+          data: { code: "invalid" },
+        });
+        assert(!wrong.ok());
+        assert.equal(await session(), null);
+        assert.equal((await loginEvents()).length, 0);
+      }
       const code = github ? await totp(mfa.totpURI) : mfa.backupCodes[index];
       assert(code);
       const verify = github ? "verify-totp" : "verify-backup-code";
@@ -425,9 +483,35 @@ try {
         data: { code },
       });
       assert.equal(complete.status(), 200);
+      loginId = complete.headers()["x-request-id"];
+      assert(loginId && loginId !== callbackId);
+      assert(
+        (await recent()).some(
+          (event) =>
+            event.action === `/two-factor/${verify}` &&
+            event.requestId === loginId &&
+            event.result === "ok" &&
+            event.target === callbackId,
+        ),
+      );
     }
     assert.equal((await session()).user.email, `${name}@example.com`);
     assert.equal(await finish(anon, cb), loginFailure);
+    const events = await loginEvents();
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.requestId, loginId);
+    assert.equal(events[0]?.provider, provider);
+    assert.equal(events[0]?.result, "ok");
+    const activity = (await get(anon, "security")).activity;
+    assert(
+      activity.some(
+        (event: Entry) => event.action === "identity.login" && event.provider === provider,
+      ),
+    );
+    if (provider === "github") {
+      await anon.goto(`${origin}/security`);
+      await anon.getByText("GitHub 登录成功", { exact: true }).waitFor();
+    }
     const list = (await get(current, "external")).rows;
     assert.equal(list.length, 1);
     assert.equal(list[0].issuer, expectedIssuer);
@@ -435,6 +519,30 @@ try {
     assert.equal((await get(current, "external")).rows.length, 0);
     await anon.context().close();
   }
+  const metrics = await compose(
+    "exec",
+    "-T",
+    "api",
+    "bun",
+    "-e",
+    "console.log(await (await fetch('http://127.0.0.1:3000/metrics')).text())",
+  );
+  for (const [action, status] of [
+    ["socialstart", 200],
+    ["linkstart", 200],
+    ["githubcallback", 303],
+    ["totp", 200],
+    ["backupcode", 200],
+  ]) {
+    assert(
+      metrics.includes(`ioa_request_ms_count{action="${action}",status="${status}"} `),
+      `missing counter ${action}`,
+    );
+  }
+  assert(!metrics.includes("state=") && !metrics.includes("@"));
+  console.log(
+    "PASS linked login audit after MFA, direct login, password isolation and callback correlation",
+  );
   console.log(
     "PASS P10 GitHub, Google, Discord and Telegram fixtures, consent denial, PKCE, issuer, subject, nonce, explicit binding, no email merge, isolated callback, TOTP, recovery codes, replay and unlink",
   );

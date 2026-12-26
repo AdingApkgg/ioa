@@ -108,12 +108,19 @@ const actions: Record<string, string> = {
   "alias.remove": "移除备用邮箱",
   "alias.settings": "更新找回密码和安全通知邮箱",
   "password.reset": "重设密码",
-  "identity.link": "绑定外部账号",
   "identity.unlink": "解绑外部账号",
   "device.approve": "允许设备访问",
   "device.deny": "拒绝设备访问",
   "account.closing": "申请注销",
 };
+function actionLabel({ action, provider }: { action: string; provider?: SocialProvider }) {
+  const name = provider ? socialLabels[provider] : "外部账号";
+  if (action === "identity.link") return provider ? `绑定 ${name}` : "绑定外部账号";
+  if (action === "identity.challenge") return `${name} 登录发起两步验证`;
+  if (action === "identity.login") return `${name} 登录成功`;
+  return actions[action] ?? action;
+}
+
 function Credentials({ email }: { email: string }) {
   const [pending, setPending] = useState<{ id: string; address: string } | null>(null);
   return (
@@ -824,7 +831,7 @@ export function Security({
           </h2>
           {info.activity.map((a, i) => (
             <div key={String(a.at) + a.action + String(i)} className="row activity">
-              <span>{actions[a.action] ?? a.action}</span>
+              <span>{actionLabel(a)}</span>
               <small>{date(a.at)}</small>
             </div>
           ))}
@@ -1000,7 +1007,9 @@ export function Operations({ data, role }: { data: Ops; role: StaffRole }) {
   const [query, setQuery] = useState("");
   const h = data.health;
   const recent = data.recent.filter((r) =>
-    [r.requestId, r.action, r.target, r.actor].some((s) => s?.includes(query.trim())),
+    [r.requestId, r.action, r.target, r.actor, r.provider, actionLabel(r)].some((s) =>
+      s?.includes(query.trim()),
+    ),
   );
   const history = data.history.filter((r) =>
     [r.target, r.action, r.userId].some((s) => s.includes(query.trim())),
@@ -1184,11 +1193,13 @@ export function Operations({ data, role }: { data: Ops; role: StaffRole }) {
           {recent.map((r) => (
             <div className="row activity" key={r.id}>
               <span>
-                {actions[r.action] ?? r.action} · {r.result}
+                {actionLabel(r)} · {r.result}
               </span>
               <code>{r.requestId}</code>
               <small>
-                操作者 {r.actor ?? "系统"} · 对象 {r.target ?? "无"}
+                操作者 {r.actor ?? "系统"} ·{" "}
+                {r.target && r.action.startsWith("/two-factor/verify-") ? "登录回调请求" : "对象"}{" "}
+                {r.target ?? "无"}
               </small>
               <small>{date(r.createdAt)}</small>
             </div>

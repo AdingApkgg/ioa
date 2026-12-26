@@ -2,6 +2,7 @@ import type { RedisClient } from "bun";
 import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { auth, db, operator, staffRole } from "../../packages/auth/auth";
 import { email, field, hash, Problem } from "../../packages/auth/review";
+import { socialProviderForIssuer } from "../../packages/auth/social";
 import { allowedAdmin, permissions, type StaffRole } from "../../packages/auth/staff";
 import { record, revokeIdentity } from "../../packages/db/identity";
 import { notify } from "../../packages/db/mail";
@@ -10,6 +11,7 @@ import {
   audit,
   emailAddresses,
   events,
+  externalLinks,
   holds,
   outbox,
   staffSessions,
@@ -20,6 +22,7 @@ import { links } from "./external";
 import { myReports } from "./governance";
 import { serviceHealth } from "./health";
 import { challenge, policy, temporaryPause } from "./launch";
+import { factorAuditId, recordLinkedLogin } from "./login-audit";
 import { budgets, quality } from "./mail-quality";
 import { snapshot } from "./management";
 import { teamOverview } from "./team";
@@ -51,12 +54,14 @@ export async function passwordCheck(headers: Headers, password: unknown) {
   const result = await auth.api.verifyPassword({ headers, body: { password } }).catch(() => null);
   if (!result?.status) throw new Problem("reauth_required", 403);
 }
-async function resultSession(res: Response, req: Request) {
+async function resultSession(res: Response, req: Request, requireNew = false) {
   const cookies = res.headers
     .getSetCookie()
     .map((s) => s.split(";")[0] ?? "")
     .filter((s) => !s.endsWith("="));
-  const cookie = cookies.find((c) => c.includes(".session_token="));
+  const name = (await auth.$context).authCookies.sessionToken.name;
+  const cookie = cookies.find((c) => c.startsWith(`${name}=`));
+  if (requireNew && !cookie) return null;
   return auth.api.getSession({ headers: cookie ? new Headers({ cookie }) : req.headers });
 }
 export function secureAuth(
@@ -122,6 +127,17 @@ export function secureAuth(
     const verify = path === "/two-factor/verify-totp" || path === "/two-factor/verify-backup-code";
     const passLogin = path === "/passkey/verify-authentication";
     const previous = intent || consent ? await auth.api.getSession({ headers: req.headers }) : null;
+    // 已有会话在安全设置中验证动态码时，不能消费其他标签页的登录归属。
+    const factorLogin = verify && !previous;
+    let challengeId: string | undefined;
+    if (factorLogin) {
+      const name = (await auth.$context).createAuthCookie("two_factor").name;
+      try {
+        challengeId = factorAuditId(req.headers.get("cookie") ?? "", name);
+      } catch {
+        return deny();
+      }
+    }
     if (intent && !verify && !passLogin && path !== "/passkey/generate-authenticate-options") {
       if (!previous || Date.now() - previous.session.createdAt.getTime() > 600000) return deny();
       if (previous.user.twoFactorEnabled && !(await strong(cache, previous))) return deny();
@@ -143,7 +159,11 @@ export function secureAuth(
     }
     if (req.method !== "POST") return res;
     if (login && (await res.clone().json()).twoFactorRedirect) return res;
-    const current = await resultSession(res, req);
+    const current = await resultSession(res, req, factorLogin);
+    if (factorLogin && (!current || !challengeId)) {
+      // 插件行为改变时也不能把没有可核对会话的成功响应交给浏览器。
+      return Response.json({ error: "service_unavailable" }, { status: 503 });
+    }
     if (!current) return res;
     const uid = current.user.id;
     if (verify) {
@@ -181,12 +201,22 @@ export function secureAuth(
           .values({ sessionId: current.session.id, userId: uid })
           .onConflictDoNothing();
       }
-      await record(tx, path, uid, target, "ok", requestId);
+      // 验证和登录共用本次请求 ID。验证记录的目标可反查发起挑战的回调请求。
+      const callback = challengeId
+        ? await recordLinkedLogin(tx, uid, challengeId, requestId)
+        : undefined;
+      await record(tx, path, uid, callback ?? target, "ok", requestId);
       if (message) await notify(tx, uid, message);
     });
     return res;
   };
 }
+
+// 使用当时的关联 ID 和所有者。解绑后只展示通用事件，不能套用后来重绑的账号。
+const auditIdentity = and(
+  eq(externalLinks.id, audit.target),
+  eq(externalLinks.userId, audit.actor),
+);
 
 export async function securityOverview(cache: RedisClient, current: Current) {
   const uid = current.user.id;
@@ -216,11 +246,12 @@ export async function securityOverview(cache: RedisClient, current: Current) {
         .groupBy(audit.target)
     : [];
   const activity = await db
-    .select({ action: audit.action, at: audit.createdAt, target: audit.target })
+    .select({ action: audit.action, at: audit.createdAt, issuer: externalLinks.issuer })
     .from(audit)
+    .leftJoin(externalLinks, auditIdentity)
     .where(eq(audit.actor, uid))
-    .orderBy(desc(audit.createdAt))
-    .limit(50);
+    .orderBy(desc(audit.createdAt), desc(audit.action))
+    .limit(10);
   const aliases = await db
     .select()
     .from(emailAddresses)
@@ -240,7 +271,11 @@ export async function securityOverview(cache: RedisClient, current: Current) {
       createdAt: k.createdAt,
       lastUsed: lastUses.find((a) => a.target === hash(k.credential))?.at,
     })),
-    activity: activity.slice(0, 10).map(({ action, at }) => ({ action, at })),
+    activity: activity.map(({ action, at, issuer }) => ({
+      action,
+      at,
+      provider: socialProviderForIssuer(issuer),
+    })),
   };
 }
 export async function privateAction(
@@ -320,11 +355,19 @@ export async function operations(role: StaffRole, cache: RedisClient) {
           action: audit.action,
           result: audit.result,
           requestId: audit.requestId,
+          issuer: externalLinks.issuer,
           createdAt: audit.createdAt,
         })
         .from(audit)
-        .orderBy(desc(audit.createdAt))
+        .leftJoin(externalLinks, auditIdentity)
+        .orderBy(desc(audit.createdAt), desc(audit.action))
         .limit(60)
+        .then((rows) =>
+          rows.map(({ issuer, ...event }) => ({
+            ...event,
+            provider: socialProviderForIssuer(issuer),
+          })),
+        )
     : [];
   const history = can.audit
     ? await db.select().from(events).orderBy(desc(events.createdAt)).limit(30)

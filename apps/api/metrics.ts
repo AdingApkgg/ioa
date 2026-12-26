@@ -1,11 +1,21 @@
 import type { RedisClient } from "bun";
 import { sql } from "drizzle-orm";
 import { db, pool } from "../../packages/auth/auth";
-
+import { socialProviders } from "../../packages/auth/social";
 import { quality } from "./mail-quality";
 import { saveTrace } from "./traces";
 
 let traceDrops = 0;
+// 只用固定标签区分绑定和登录。回调的 303 也可能来自拒绝授权，不当作登录成功。
+const identityRoutes = new Map<string, string>([
+  ["POST /api/v1/external/start", "linkstart"],
+  ["POST /api/v1/social/start", "socialstart"],
+  ["POST /api/auth/two-factor/verify-totp", "totp"],
+  ["POST /api/auth/two-factor/verify-backup-code", "backupcode"],
+  ...socialProviders.map(
+    (provider) => [`GET /api/auth/callback/${provider}`, `${provider}callback`] as const,
+  ),
+]);
 const stats = new Map<string, { total: number; ms: number; buckets: number[] }>();
 const bounds = [10, 25, 50, 100, 200, 500, 1000, 2500, 5000, Infinity];
 let dropped = 0;
@@ -40,7 +50,7 @@ export function observe(cache: RedisClient, fetcher: (r: Request) => Promise<Res
                 ? "login"
                 : path === "/api/auth/oauth2/consent"
                   ? "consent"
-                  : "other";
+                  : (identityRoutes.get(`${r.method} ${path}`) ?? "other");
     const payload =
       action === "token" && r.method === "POST"
         ? await r

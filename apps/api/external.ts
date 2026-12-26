@@ -143,7 +143,12 @@ export async function finishLink(s: Current, cache: RedisClient, query: URLSearc
     throw new Problem("invalid_link");
   await bindIdentity(s, issuer, p.sub);
 }
-export async function bindIdentity(s: Current, issuer: string, subject: string) {
+export async function bindIdentity(
+  s: Current,
+  issuer: string,
+  subject: string,
+  requestId?: string,
+) {
   // 只关联不可变的 issuer + sub。外部邮箱不参与匹配，也不保留外部令牌。
   await db.transaction(async (tx) => {
     await tx.select().from(user).where(eq(user.id, s.user.id)).for("update");
@@ -155,7 +160,7 @@ export async function bindIdentity(s: Current, issuer: string, subject: string) 
       .onConflictDoNothing()
       .returning();
     if (!row) throw new Problem("already_bound", 409);
-    await record(tx, "identity.link", s.user.id, row.id);
+    await record(tx, "identity.link", s.user.id, row.id, "ok", requestId);
     await notify(tx, s.user.id, "已绑定外部账号");
   });
 }
