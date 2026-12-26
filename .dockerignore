@@ -10,6 +10,7 @@
 !packages/db/migrations/
 !packages/db/migrations/**
 !deploy/
+!deploy/bunfig.toml
 !deploy/Caddyfile
 !apps/
 !apps/web/

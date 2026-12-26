@@ -158,6 +158,7 @@ export IOA_MAIL_MODE=smtp IOA_INVITE_EMAILS=check@example.test,backup@example.te
 compose up -d --wait api worker caddy
 compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile
 compose exec -T api sh -ec 'test ! -e /srv/seed.js && test ! -e /srv/peer.js && test -z "${SMTP_PASSWORD:-}"'
+compose exec -T api sh -ec 'grep -Fxq "auto = \"disable\"" /srv/bunfig.toml'
 compose exec -T worker sh -ec 'test -z "${BETTER_AUTH_SECRET:-}"'
 base="http://127.0.0.1:$IOA_PORT"
 visit(){ curl -fsS --max-time 6 -H 'Host: ioa.saop.cc' -H 'CF-Connecting-IP: 192.0.2.1' "$@"; }

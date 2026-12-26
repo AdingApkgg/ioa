@@ -95,6 +95,7 @@ trap 'exit 130' INT TERM
 echo "Isolated project $COMPOSE_PROJECT_NAME"
 compose config --quiet
 compose build api web
+compose run --rm -T --no-deps api sh -ec 'grep -Fxq "auto = \"disable\"" /srv/bunfig.toml'
 compose up -d --wait postgres valkey
 compose run --rm -T --no-deps api bun migrate.js
 compose run --rm -T --no-deps api bun migrate.js
