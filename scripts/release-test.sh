@@ -4,6 +4,8 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 unset IOA_API_IMAGE IOA_WEB_IMAGE
+# 不让运行验收的 shell 将外部登录凭据带入生产镜像演练。
+unset IOA_{GITHUB,GOOGLE,DISCORD,TELEGRAM}_CLIENT_{ID,SECRET}
 previous_loaded=0
 verified=0
 version="rehearsal-$(openssl rand -hex 6)"
@@ -80,6 +82,13 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=smtp-fixture -addext
 # 宿主机父目录仍为 0700，临时证书只挂载到测试栈。
 chmod 644 "$TEST_CERT_DIR"/test.{key,crt}
 compose config --quiet
+compose config --format json | jq -e '
+  [.services | to_entries[] | .key as $role | (.value.environment // {}) | to_entries[]
+    | select(.key | test("^IOA_(GITHUB|GOOGLE|DISCORD|TELEGRAM)_CLIENT_(ID|SECRET)$"))
+    | {role: $role, blank: (.value == "")}]
+  | length == 8 and all(.role == "api" and .blank)
+' >/dev/null
+echo 'PASS only API receives the four optional login credential pairs, disabled in rehearsal'
 compose up -d --wait postgres valkey smtp-fixture
 pg(){ compose exec -T postgres psql -U ioa -d ioa -AtX -v ON_ERROR_STOP=1 "$@"; }
 if [[ ${1:-} == p4 ]]; then
@@ -137,7 +146,9 @@ export IOA_MAIL_MODE=disabled IOA_INVITE_EMAILS=""
 compose up -d --wait api worker caddy
 base="http://127.0.0.1:$IOA_PORT"
 curl -fsS --max-time 6 -H 'Host: ioa.saop.cc' "$base/" | grep -Fq '<title>iOA</title>'
-curl -fsS --max-time 6 -H 'Host: ioa.saop.cc' "$base/api/v1/registration" | jq -e '.open==false and .mailAvailable==false' >/dev/null
+curl -fsS --max-time 6 -H 'Host: ioa.saop.cc' "$base/api/v1/registration" | jq -e '
+  [.open, .mailAvailable, .github, .google, .discord, .telegram] | all(. == false)
+' >/dev/null
 for endpoint in register/send register/confirm recover/request;do
   test "$(curl -sS --max-time 6 -o /dev/null -w '%{http_code}' -H 'Host: ioa.saop.cc' -H 'Origin: https://ioa.saop.cc' -H 'Content-Type: application/json' --data '{"email":"closed@example.test"}' "$base/api/v1/$endpoint")" = 403
 done

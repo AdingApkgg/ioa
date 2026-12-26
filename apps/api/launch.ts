@@ -14,12 +14,24 @@ if (
   (production && process.env.IOA_REGISTRATION === "public" && !secret)
 )
   throw new Error("Turnstile credentials required");
+
+function socialEnabled(provider: "GITHUB" | "GOOGLE" | "DISCORD" | "TELEGRAM") {
+  const prefix = `IOA_${provider}_CLIENT_`;
+  const id = process.env[`${prefix}ID`] ?? "";
+  const credential = process.env[`${prefix}SECRET`] ?? "";
+  if (Boolean(id) !== Boolean(credential) || id !== id.trim() || credential !== credential.trim())
+    throw new Error(`Invalid ${provider} client credentials`);
+  return Boolean(id);
+}
+
 export const settings = {
   siteKey,
   operator: process.env.IOA_OPERATOR_NAME || "",
   support: process.env.IOA_SUPPORT_EMAIL || "",
-  github: Boolean(process.env.IOA_GITHUB_CLIENT_ID && process.env.IOA_GITHUB_CLIENT_SECRET),
-  google: Boolean(process.env.IOA_GOOGLE_CLIENT_ID && process.env.IOA_GOOGLE_CLIENT_SECRET),
+  github: socialEnabled("GITHUB"),
+  google: socialEnabled("GOOGLE"),
+  discord: socialEnabled("DISCORD"),
+  telegram: socialEnabled("TELEGRAM"),
 };
 export async function challenge(token: unknown, action: "register" | "recover" | "login") {
   if (!secret) return;

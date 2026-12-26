@@ -6,6 +6,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { auth, db, linkedLogin } from "../../packages/auth/auth";
 import { field, hash, Problem } from "../../packages/auth/review";
+import { isSocialProvider, type SocialProvider, socialProviders } from "../../packages/auth/social";
 import { origin, production, required } from "../../packages/config";
 import { record } from "../../packages/db/identity";
 import { notify } from "../../packages/db/mail";
@@ -30,15 +31,24 @@ const providers = {
     authorize: "https://github.com/login/oauth/authorize",
     token: "https://github.com/login/oauth/access_token",
   },
-} as const;
+  discord: {
+    issuer: "https://discord.com",
+    authorize: "https://discord.com/oauth2/authorize",
+    token: "https://discord.com/api/oauth2/token",
+  },
+  telegram: {
+    issuer: "https://oauth.telegram.org",
+    authorize: "https://oauth.telegram.org/auth",
+    token: "https://oauth.telegram.org/token",
+  },
+} as const satisfies Record<SocialProvider, { issuer: string; authorize: string; token: string }>;
 export function availableProviders() {
-  return (["google", "github"] as const)
+  return socialProviders
     .filter((k) => settings[k])
     .map((name) => ({ name, issuer: providers[name].issuer }));
 }
 function config(provider: unknown) {
-  if ((provider !== "google" && provider !== "github") || !settings[provider])
-    throw new Problem("link_disabled", 403);
+  if (!isSocialProvider(provider) || !settings[provider]) throw new Problem("link_disabled", 403);
   const entry = providers[provider];
   const key = `IOA_${provider.toUpperCase()}_CLIENT_`;
   return {
@@ -72,10 +82,14 @@ export async function startSocial(
     state,
     code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    ...(o.provider === "google"
-      ? { scope: "openid", nonce, prompt: "select_account" }
-      : { scope: "" }),
   });
+  if (o.provider === "google" || o.provider === "telegram") {
+    params.set("scope", "openid");
+    params.set("nonce", nonce);
+    if (o.provider === "google") params.set("prompt", "select_account");
+  } else {
+    params.set("scope", o.provider === "discord" ? "identify" : "");
+  }
   if (
     !(await cache.send("SET", [
       pendingKey(o.provider, state, browser),
@@ -96,56 +110,78 @@ export async function startSocial(
   return c.json({ url: `${o.authorize}?${params.toString()}` });
 }
 
-const keys = createRemoteJWKSet(
-  new URL(fixture ? "http://peer:3100/jwks" : "https://www.googleapis.com/oauth2/v3/certs"),
-);
+const keySet = (url: string) =>
+  createRemoteJWKSet(new URL(fixture ? "http://peer:3100/jwks" : url), { timeoutDuration: 5000 });
+const keys = {
+  google: keySet("https://www.googleapis.com/oauth2/v3/certs"),
+  telegram: keySet("https://oauth.telegram.org/.well-known/jwks.json"),
+};
+const accounts = {
+  github: { url: "https://api.github.com/user", accept: "application/vnd.github+json" },
+  discord: { url: "https://discord.com/api/v10/users/@me", accept: "application/json" },
+};
 async function identify(
   o: ReturnType<typeof config>,
   code: string,
   verifier: string,
   nonce: string,
 ) {
+  const headers = new Headers({ accept: "application/json" });
+  const form = new URLSearchParams({
+    code,
+    grant_type: "authorization_code",
+    redirect_uri: o.redirect,
+    code_verifier: verifier,
+  });
+  if (o.provider === "telegram") {
+    const credentials = Buffer.from(`${o.client}:${o.secret}`).toString("base64");
+    headers.set("Authorization", `Basic ${credentials}`);
+  } else {
+    form.set("client_id", o.client);
+    form.set("client_secret", o.secret);
+  }
   const result = await fetch(o.token, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(5000),
-    headers: { accept: "application/json" },
-    body: new URLSearchParams({
-      code,
-      grant_type: "authorization_code",
-      client_id: o.client,
-      client_secret: o.secret,
-      redirect_uri: o.redirect,
-      code_verifier: verifier,
-    }),
+    headers,
+    body: form,
   });
   if (!result.ok) throw new Problem("invalid_link");
   const body = await result.json();
-  if (o.provider === "github") {
+  if (o.provider === "github" || o.provider === "discord") {
     if (
       typeof body.access_token !== "string" ||
       !body.access_token ||
       body.token_type?.toLowerCase() !== "bearer"
     )
       throw new Problem("invalid_link");
-    const res = await fetch(
-      fixture ? "http://peer:3100/github/user" : "https://api.github.com/user",
-      {
-        headers: {
-          Authorization: `Bearer ${body.access_token}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "iOA",
-        },
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
+    const account = accounts[o.provider];
+    const res = await fetch(fixture ? `http://peer:3100/${o.provider}/user` : account.url, {
+      headers: {
+        Authorization: `Bearer ${body.access_token}`,
+        Accept: account.accept,
+        "User-Agent": "iOA",
       },
-    );
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
     if (!res.ok) throw new Problem("invalid_link");
     const { id } = await res.json();
+    // Discord 雪花 ID 超过 JavaScript 安全整数范围，保留原始十进制串。
+    if (o.provider === "discord") {
+      if (
+        typeof id !== "string" ||
+        !/^[1-9]\d{0,19}$/.test(id) ||
+        BigInt(id) > 18446744073709551615n
+      )
+        throw new Problem("invalid_link");
+      return id;
+    }
     if (!Number.isSafeInteger(id) || id <= 0) throw new Problem("invalid_link");
     return String(id);
   }
-  const { payload } = await jwtVerify(body.id_token, keys, {
+  const { payload } = await jwtVerify(body.id_token, keys[o.provider], {
     issuer: o.issuer,
     audience: o.client,
     algorithms: [fixture ? "ES256" : "RS256"],
@@ -173,6 +209,7 @@ export async function finishSocial(c: Context, cache: RedisClient, provider: str
       q.has("error") ||
       q.getAll("state").length !== 1 ||
       q.getAll("code").length !== 1 ||
+      (o.provider === "discord" && !q.has("iss")) ||
       (q.has("iss") && (q.getAll("iss").length !== 1 || q.get("iss") !== o.issuer))
     )
       throw new Problem("invalid_link");

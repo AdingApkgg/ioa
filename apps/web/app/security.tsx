@@ -17,7 +17,7 @@ import type { operations, securityOverview } from "../../api/security";
 import { parseTotpSetup, TotpSetup } from "./components/totp-setup";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { post } from "./lib/api";
+import { post, type SocialProvider, socialLabels, socialProviders } from "./lib/api";
 import { factor, registerKey } from "./lib/factors";
 
 export type Overview = Awaited<ReturnType<typeof securityOverview>>;
@@ -262,6 +262,62 @@ function Credentials({ email }: { email: string }) {
   );
 }
 
+function SocialBinding({ providers }: { providers: SocialProvider[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <form
+      className="task"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        const form = event.currentTarget;
+        const button = (event.nativeEvent as SubmitEvent).submitter;
+        const provider = providers.find((name) => name === button?.getAttribute("value"));
+        if (!provider) return;
+        setBusy(true);
+        setError("");
+        try {
+          const { url } = await post("external/start", {
+            provider,
+            password: new FormData(form).get("password"),
+          });
+          form.reset();
+          location.assign(url);
+        } catch (e) {
+          setError((e as Error).message);
+          setBusy(false);
+        }
+      }}
+    >
+      <label htmlFor="social-password">当前密码</label>
+      <Input
+        id="social-password"
+        type="password"
+        name="password"
+        autoComplete="current-password"
+        required
+      />
+      <div className="social-options">
+        {providers.map((name) => (
+          <Button
+            key={name}
+            type="submit"
+            value={name}
+            variant="outline"
+            size="sm"
+            className="px-2"
+            disabled={busy}
+          >
+            绑定 {socialLabels[name]}
+          </Button>
+        ))}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+
 export function Security({
   info,
   email,
@@ -272,6 +328,11 @@ export function Security({
   external: Awaited<ReturnType<typeof links>> & { providers?: { name: string; issuer: string }[] };
 }) {
   const result = new URLSearchParams(location.search).get("link");
+  const providers = socialProviders.filter((name) =>
+    external.providers?.some(
+      (p) => p.name === name && !external.rows.some((row) => row.issuer === p.issuer),
+    ),
+  );
   const [codes, setCodes] = useState<string[]>([]);
   const [setup, setSetup] = useState<ReturnType<typeof parseTotpSetup> | null>(null);
   return (
@@ -396,33 +457,29 @@ export function Security({
         </section>
         <section className="sheet">
           <h2>外部账号</h2>
-          <p>请先验证双方身份。绑定后可用已关联的 GitHub 或 Google 登录，不按邮箱合并资料。</p>
+          <p>
+            先验证当前密码，再到外部平台确认绑定。只有已绑定的账号才能用于登录，邮箱相同不会自动合并。
+          </p>
           {result === "failed" && <p role="alert">未能绑定，请检查账号归属或重新发起。</p>}
-          {!external.issuer && !external.providers?.length && <p>暂未开放新的绑定。</p>}
-          {external.providers?.map(
-            ({ name, issuer }) =>
-              !external.rows.some((r) => r.issuer === issuer) && (
-                <Task
-                  key={issuer}
-                  title={name === "github" ? "绑定 GitHub" : "绑定 Google"}
-                  password
-                  run={async (data) => {
-                    const { url } = await post("external/start", { ...data, provider: name });
-                    location.assign(url);
-                  }}
-                />
-              ),
+          {!external.issuer && !providers.length && !external.rows.length && (
+            <p>暂未开放新的绑定。</p>
           )}
-          {external.rows.map((row) => (
-            <details key={row.id}>
-              <summary>{row.issuer} · 已绑定</summary>
-              <Task
-                title="解绑外部账号"
-                password
-                run={(data) => post("external/unlink", { ...data, id: row.id })}
-              />
-            </details>
-          ))}
+          {providers.length > 0 && <SocialBinding providers={providers} />}
+          {external.rows.map((row) => {
+            const name = socialProviders.find((provider) =>
+              external.providers?.some((p) => p.name === provider && p.issuer === row.issuer),
+            );
+            return (
+              <details key={row.id}>
+                <summary>{name ? socialLabels[name] : row.issuer} · 已绑定</summary>
+                <Task
+                  title="解绑外部账号"
+                  password
+                  run={(data) => post("external/unlink", { ...data, id: row.id })}
+                />
+              </details>
+            );
+          })}
           {external.issuer && !external.rows.some((row) => row.issuer === external.issuer) && (
             <>
               <p>{external.issuer}</p>

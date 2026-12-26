@@ -35,6 +35,32 @@ test("插件管理和任意注册接口无法通过公开网关", async () => {
     expect(r.status).toBe(404);
   }
 });
+test("社交回调只接收已支持的提供方，执行限流且不缓存", async () => {
+  let permitted = false;
+  const gateway = router(
+    {
+      authorize: handle,
+      metadata: handle,
+      confirmation: handle,
+      healthy: async () => true,
+      allow: async (_, action) => permitted && action === "social",
+      social: async (c, name) => c.text(name),
+    },
+    origin,
+  );
+  const callback = (name: string) => gateway.request(`/api/auth/callback/${name}`);
+  expect((await callback("discord")).status).toBe(429);
+  permitted = true;
+  for (const name of ["google", "github", "discord", "telegram"]) {
+    const r = await callback(name);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(await r.text()).toBe(name);
+  }
+  for (const name of ["unknown", "constructor", "tg", "whatsapp"]) {
+    expect((await callback(name)).status).toBe(404);
+  }
+});
 test("同源检查与限流独立生效", async () => {
   const post = (source: string) =>
     app.request("/api/auth/sign-in/email", { method: "POST", headers: { Origin: source } });

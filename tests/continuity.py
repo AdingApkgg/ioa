@@ -1,13 +1,44 @@
 """本地伪造时钟序列和服务响应，不读真实密钥、不投递。"""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ops"))
+import social_config
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ops"/"continuity"))
 import monitor
 import rotate
 
 class Continuity(unittest.TestCase):
+    def test_login_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, patch = (Path(tmp) / name for name in ("production.env","social.env"))
+            original = "IOA_REGISTRATION=invite\nIOA_MAIL_MODE=http\n"
+            env.write_text(original)
+            env.chmod(0o600)
+            values = "IOA_DISCORD_CLIENT_ID=123456\nIOA_DISCORD_CLIENT_SECRET=fixture\n"
+            patch.write_text(values + "IOA_GOOGLE_CLIENT_ID=\nIOA_GOOGLE_CLIENT_SECRET=\n")
+            patch.chmod(0o600)
+            for _ in range(2):
+                self.assertEqual(social_config.merge(env,patch),["discord"])
+                self.assertEqual(env.read_text(),original + values)
+                self.assertEqual(env.stat().st_mode & 0o777,0o600)
+            for bad in (values + "IOA_REGISTRATION=public", values + values, values.replace("fixture","changed"),
+                        "IOA_TELEGRAM_CLIENT_ID=123456", values.replace("fixture","$HOME")):
+                patch.write_text(bad)
+                with self.assertRaises(ValueError):
+                    social_config.merge(env,patch)
+                self.assertEqual(env.read_text(),original + values)
+            patch.write_text(values)
+            patch.chmod(0o644)
+            with self.assertRaises(ValueError):
+                social_config.merge(env,patch)
+            other = Path(tmp) / "alias"
+            other.symlink_to(env)
+            with self.assertRaises(ValueError):
+                social_config.merge(env,other)
+
     def test_dedup(self):
         sent=[]
         monitor.exercise("a"*16,lambda issues,run:sent.append((bool(issues),run)))

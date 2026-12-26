@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { isSocialProvider } from "../../packages/auth/social";
 
 const authPaths = new Set([
   "POST /sign-in/email",
@@ -94,8 +95,7 @@ export function router(services: Services, origin: string) {
   app.get("/api/v1/consent", (c) => services.confirmation(c.req.raw));
   app.get("/api/auth/callback/:provider", async (c) => {
     const name = c.req.param("provider");
-    if (!services.social || (name !== "github" && name !== "google"))
-      return c.json({ error: "not_found" }, 404);
+    if (!services.social || !isSocialProvider(name)) return c.json({ error: "not_found" }, 404);
     if (!(await services.allow(c.req.header("X-Ioa-Peer") ?? "local", "social")))
       return c.json({ error: "rate_limited" }, 429);
     return services.social(c, name);

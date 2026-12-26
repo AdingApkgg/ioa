@@ -7,7 +7,7 @@ const { createClient, verifyEvent }: typeof import("../packages/sdk/index") = aw
 );
 
 import { community } from "./astrodx";
-import { enroll } from "./helpers";
+import { compose, enroll } from "./helpers";
 import { diagnostics } from "./p4";
 import { platformTests, webRotation } from "./p5";
 
@@ -29,6 +29,26 @@ const ok = async (p: Page, path: string, data: object) => {
   if (!res.ok()) throw new Error(`${path} HTTP ${res.status()} ${(await res.json()).error}`);
   return res.json();
 };
+async function waitForSocialWindow() {
+  assert(/^ioap0[a-f0-9]{10}$/.test(required("COMPOSE_PROJECT_NAME")));
+  const scan = await compose(
+    "exec",
+    "-T",
+    "valkey",
+    "valkey-cli",
+    "--scan",
+    "--pattern",
+    "ioa:rate:social:*",
+  );
+  for (const key of scan.trim().split("\n").filter(Boolean)) {
+    const ttl = Number(await compose("exec", "-T", "valkey", "valkey-cli", "--raw", "PTTL", key));
+    assert(ttl === -2 || (ttl >= 0 && ttl <= 60000));
+    if (ttl >= 0) {
+      console.log("P3 waiting for social rate window, ms", ttl);
+      await Bun.sleep(ttl + 200);
+    }
+  }
+}
 const methods = new WeakMap<Page, { backupCodes: string[] }>();
 const login = async (name: string, password: string, mfa = true) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
@@ -266,52 +286,96 @@ try {
     assert.equal(upstream.status(), 302);
     return upstream.headers().location ?? "";
   };
-  const social = async (p: Page, provider: string, password?: string) => {
+  const social = async (
+    p: Page,
+    provider: string,
+    password?: string,
+    scenario?: "deny" | "invalid-identity",
+  ) => {
     const started = await ok(p, password ? "external/start" : "social/start", {
       provider,
       password,
     });
-    const upstream = await p.request.get(started.url, { maxRedirects: 0 });
+    assert.equal(new URL(started.url).origin, required("IOA_LINK_ISSUER"));
+    const upstream = await p.request.get(started.url, {
+      maxRedirects: 0,
+      headers: scenario ? { "X-IOA-Test": scenario } : {},
+    });
     assert.equal(upstream.status(), 302);
     const callback = upstream.headers().location ?? "";
     assert(callback.startsWith(`${issuer}/callback/${provider}?`));
+    const query = new URL(callback).searchParams;
+    if (provider === "discord") assert.deepEqual(query.getAll("iss"), ["https://discord.com"]);
+    if (scenario === "deny") assert.equal(query.get("error"), "access_denied");
+    else assert(query.get("code"));
     return callback;
   };
-  for (const provider of ["github", "google"]) {
+  const finish = async (p: Page, url: string) => {
+    const response = await p.request.get(url, { maxRedirects: 0 });
+    assert.equal(response.status(), 303, "social callback");
+    return response.headers().location;
+  };
+  const loginFailure = "/login#social-failed";
+  const providers = [
+    ["github", "https://github.com", owner, "WEB_OWNER_PASSWORD", "operator-b", 0],
+    ["google", "https://accounts.google.com", user, "DEMO_PASSWORD", "traveler", 0],
+    ["discord", "https://discord.com", admin, "REVIEW_PASSWORD", "operator-a", 0],
+    ["telegram", "https://oauth.telegram.org", admin, "REVIEW_PASSWORD", "operator-a", 1],
+  ] as const;
+  // 两组分别用 18 次 social 限额。先测试拒绝授权，随后只等隔离栈的窗口自然结束。
+  for (const provider of ["discord", "telegram"]) {
     const anon = await browser.newPage();
-    const current = provider === "github" ? owner : user;
-    const password = required(current === owner ? "WEB_OWNER_PASSWORD" : "DEMO_PASSWORD");
-    const finish = async (p: Page, url: string) =>
-      (await p.request.get(url, { maxRedirects: 0 })).headers().location;
+    const denied = await social(anon, provider, undefined, "deny");
+    assert.equal(await finish(anon, denied), loginFailure);
+    assert.equal(await (await anon.request.get(`${issuer}/get-session`)).json(), null);
+    await anon.context().close();
+  }
+  for (const [provider, expectedIssuer, current, credential, name, index] of providers) {
+    if (provider === "discord") await waitForSocialWindow();
+    const anon = await browser.newPage();
+    const password = required(credential);
     const session = async () => (await anon.request.get(`${issuer}/get-session`)).json();
-    assert.equal(await finish(anon, await social(anon, provider)), "/login#social-failed");
+    assert.equal(await finish(anon, await social(anon, provider)), loginFailure);
     assert.equal(await session(), null);
+    if (provider === "discord" || provider === "telegram") {
+      const invalid = await social(current, provider, password, "invalid-identity");
+      assert.equal(await finish(current, invalid), "/security?link=failed");
+      assert.equal((await get(current, "external")).rows.length, 0);
+    }
     const binding = await social(current, provider, password);
-    assert.equal(await finish(anon, binding), "/login#social-failed");
+    assert.equal(await finish(anon, binding), loginFailure);
     assert.equal(await finish(current, binding), "/security?link=ok");
-    const cb = await social(anon, provider);
-    assert.equal(await finish(anon, cb), current === owner ? "/mfa" : "/account");
-    if (current === owner) {
+    if (provider === "discord") {
+      // 必须在已绑定后验证；未绑定用户不论有没有 iss 都会被拒绝。
+      const missingIssuer = new URL(await social(anon, provider));
+      missingIssuer.searchParams.delete("iss");
+      assert.equal(await finish(anon, missingIssuer.href), loginFailure);
       assert.equal(await session(), null);
-      const code = methods.get(owner)?.backupCodes[0];
+    }
+    const cb = await social(anon, provider);
+    const mfa = methods.get(current);
+    assert.equal(await finish(anon, cb), mfa ? "/mfa" : "/account");
+    if (mfa) {
+      assert.equal(await session(), null);
+      const code = mfa.backupCodes[index];
+      assert(code);
       const complete = await anon.request.post(`${issuer}/two-factor/verify-backup-code`, {
         headers: { Origin: origin },
         data: { code },
       });
       assert.equal(complete.status(), 200);
     }
-    assert.equal(
-      (await session()).user.email,
-      current === owner ? "operator-b@example.com" : "traveler@example.com",
-    );
-    assert.equal(await finish(anon, cb), "/login#social-failed");
+    assert.equal((await session()).user.email, `${name}@example.com`);
+    assert.equal(await finish(anon, cb), loginFailure);
     const list = (await get(current, "external")).rows;
     assert.equal(list.length, 1);
+    assert.equal(list[0].issuer, expectedIssuer);
     await ok(current, "external/unlink", { id: list[0].id, password });
+    assert.equal((await get(current, "external")).rows.length, 0);
     await anon.context().close();
   }
   console.log(
-    "PASS P10 GitHub and Google fixtures, explicit binding, no email merge, isolated callback, MFA and replay",
+    "PASS P10 GitHub, Google, Discord and Telegram fixtures, consent denial, PKCE, issuer, subject, nonce, explicit binding, no email merge, isolated callback, MFA, replay and unlink",
   );
   const back = await external(owner, required("WEB_OWNER_PASSWORD"));
   const returned = async (p: Page, url: string) =>

@@ -61,60 +61,94 @@ peer.post("/token", async (c) => {
   return c.json({ id_token: id });
 });
 // 同一个测试凭据只对应一家提供商，授权码和访问令牌均为一次性。
-for (const provider of ["github", "google"]) {
+for (const provider of ["github", "google", "discord", "telegram"]) {
   const redirect = `${process.env.IOA_ORIGIN}/api/auth/callback/${provider}`;
-  const client = `isolated-${provider}`;
-  const pending = new Map<string, { challenge: string; nonce: string }>();
-  const tokens = new Set<string>();
+  const discord = provider === "discord";
+  const telegram = provider === "telegram";
+  const oidc = provider === "google" || telegram;
+  const client = discord || telegram ? `fixture-${provider}` : `isolated-${provider}`;
+  const secret = discord || telegram ? `${client}-secret` : process.env.IOA_LINK_CLIENT_SECRET;
+  const pending = new Map<string, { challenge: string; nonce: string; invalid: boolean }>();
+  const tokens = new Map<string, boolean>();
   peer.get(`/${provider}/authorize`, (c) => {
     const q = c.req.query();
     if (
+      q.response_type !== "code" ||
       q.redirect_uri !== redirect ||
       q.client_id !== client ||
+      q.client_secret !== undefined ||
       !q.state ||
       q.code_challenge_method !== "S256" ||
-      !q.code_challenge ||
-      (provider === "google" && (!q.nonce || q.scope !== "openid"))
+      !/^[a-zA-Z0-9_-]{43}$/.test(q.code_challenge ?? "") ||
+      (oidc && (!q.nonce || q.scope !== "openid")) ||
+      (discord && q.scope !== "identify")
     )
       return c.text("invalid", 400);
-    const code = crypto.randomUUID();
-    pending.set(code, { challenge: q.code_challenge, nonce: q.nonce ?? "" });
-    return c.redirect(`${redirect}?${new URLSearchParams({ state: q.state, code }).toString()}`);
+    const params = new URLSearchParams({ state: q.state });
+    if (discord) params.set("iss", "https://discord.com");
+    const scenario = c.req.header("X-IOA-Test");
+    if (scenario === "deny") {
+      params.set("error", "access_denied");
+    } else {
+      const code = crypto.randomUUID();
+      pending.set(code, {
+        challenge: q.code_challenge ?? "",
+        nonce: q.nonce ?? "",
+        invalid: scenario === "invalid-identity",
+      });
+      params.set("code", code);
+    }
+    return c.redirect(`${redirect}?${params}`);
   });
   peer.post(`/${provider}/token`, async (c) => {
     const b = await c.req.parseBody(),
       code = String(b.code);
     const req = pending.get(code);
     pending.delete(code);
+    const authorization = c.req.header("Authorization");
+    const authenticated = telegram
+      ? authorization === `Basic ${btoa(`${client}:${secret}`)}` &&
+        b.client_secret === undefined &&
+        (b.client_id === undefined || b.client_id === client)
+      : !authorization && b.client_id === client && b.client_secret === secret;
     if (
       !req ||
-      b.client_id !== client ||
-      b.client_secret !== process.env.IOA_LINK_CLIENT_SECRET ||
+      !authenticated ||
+      b.grant_type !== "authorization_code" ||
       b.redirect_uri !== redirect ||
-      createHash("sha256").update(String(b.code_verifier)).digest("base64url") !== req.challenge
+      typeof b.code_verifier !== "string" ||
+      createHash("sha256").update(b.code_verifier).digest("base64url") !== req.challenge
     )
       return c.text("invalid", 400);
-    if (provider === "github") {
+    if (!oidc) {
       const access_token = crypto.randomUUID();
-      tokens.add(access_token);
+      tokens.set(access_token, req.invalid);
       return c.json({ access_token, token_type: "bearer" });
     }
-    const id_token = await new SignJWT({ nonce: req.nonce, email: "traveler@example.com" })
+    const id_token = await new SignJWT({
+      nonce: req.invalid ? crypto.randomUUID() : req.nonce,
+      ...(telegram ? {} : { email: "traveler@example.com" }),
+    })
       .setProtectedHeader({ alg: "ES256", kid: "peer" })
-      .setIssuer("https://accounts.google.com")
-      .setSubject("immutable-google-id")
+      .setIssuer(telegram ? "https://oauth.telegram.org" : "https://accounts.google.com")
+      .setSubject(telegram ? "7354981201" : "immutable-google-id")
       .setAudience(client)
       .setIssuedAt()
       .setExpirationTime("2m")
       .sign(pair.privateKey);
     return c.json({ id_token });
   });
-  if (provider === "github")
-    peer.get("/github/user", (c) =>
-      tokens.delete((c.req.header("Authorization") ?? "").slice(7))
-        ? c.json({ id: 4567, email: "traveler@example.com" })
-        : c.text("invalid", 401),
-    );
+  if (!oidc)
+    peer.get(`/${provider}/user`, (c) => {
+      const token = c.req.header("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+      if (!token || !tokens.has(token)) return c.text("invalid", 401);
+      const invalid = tokens.get(token);
+      tokens.delete(token);
+      // Discord 的 snowflake 超出 JS 安全整数，测试响应刻意保留字符串。
+      return discord
+        ? c.json({ id: invalid ? "not-a-snowflake" : "1234567890123456789" })
+        : c.json({ id: 4567, email: "traveler@example.com" });
+    });
 }
 const receipts: { body: string; timestamp: string; signature: string }[] = [];
 peer.post("/events", async (c) => {

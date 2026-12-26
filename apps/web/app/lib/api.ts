@@ -1,16 +1,27 @@
+import type { SocialProvider } from "../../../../packages/auth/social";
+
+export { type SocialProvider, socialProviders } from "../../../../packages/auth/social";
+
+export const socialLabels = {
+  google: "Google",
+  github: "GitHub",
+  discord: "Discord",
+  telegram: "Telegram",
+} as const satisfies Record<SocialProvider, string>;
+
 export async function registrationStatus() {
   const res = await fetch("/api/v1/registration", { cache: "no-store" });
   if (!res.ok) throw new Error("读取失败");
-  return res.json() as Promise<{
-    open: boolean;
-    mailAvailable: boolean;
-    invitations?: boolean;
-    siteKey?: string;
-    operator?: string;
-    support?: string;
-    github?: boolean;
-    google?: boolean;
-  }>;
+  return res.json() as Promise<
+    {
+      open: boolean;
+      mailAvailable: boolean;
+      invitations?: boolean;
+      siteKey?: string;
+      operator?: string;
+      support?: string;
+    } & Partial<Record<SocialProvider, boolean>>
+  >;
 }
 const errors: Record<string, string> = {
   wrong_password: "当前密码不正确。",

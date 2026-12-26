@@ -24,6 +24,10 @@ services:
       IOA_GITHUB_CLIENT_ID: isolated-github
       IOA_GOOGLE_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
       IOA_GITHUB_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}
+      IOA_DISCORD_CLIENT_ID: fixture-discord
+      IOA_DISCORD_CLIENT_SECRET: fixture-discord-secret
+      IOA_TELEGRAM_CLIENT_ID: fixture-telegram
+      IOA_TELEGRAM_CLIENT_SECRET: fixture-telegram-secret
       IOA_LINK_CLIENT_ID: ioa
       IOA_LINK_ISSUER: ${IOA_LINK_ISSUER:?}
       IOA_LINK_CLIENT_SECRET: ${IOA_LINK_CLIENT_SECRET:?}

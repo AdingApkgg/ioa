@@ -56,6 +56,11 @@ restore(){
   exit "$rc"
 }
 trap restore EXIT
+social=""
+if [[ -n ${IOA_SOCIAL_FILE:-} ]]; then
+  unset IOA_{GITHUB,GOOGLE,DISCORD,TELEGRAM}_CLIENT_{ID,SECRET}
+  social=$(python3 -B "$base/social_config.py" "$envfile" "$IOA_SOCIAL_FILE")
+fi
 if [[ -n ${IOA_LAUNCH_FILE:-} ]];then
  python3 - "$envfile" "$IOA_LAUNCH_FILE" <<'PY'
 import sys, os, re
@@ -107,7 +112,7 @@ compare run --no-deps --rm -T migrate
 compare exec -T postgres psql -U ioa -d ioa -X -q -v ON_ERROR_STOP=1 < current/permissions.sql
 compare up -d --wait --no-deps api worker caddy
 for attempt in {1..10}; do
- if python3 - "$expected" <<'PY'
+ if python3 - "$expected" "$social" <<'PY'
 import http.client,json,sys
 def get(endpoint):
  c=http.client.HTTPConnection("127.0.0.1",18180,timeout=4)
@@ -118,6 +123,8 @@ def get(endpoint):
 s=get("status")
 r=get("registration")
 mode=sys.argv[1]
+if any(r.get(name) is not True for name in sys.argv[2].split(",") if name):
+ raise SystemExit(1)
 if r["mode"]!=mode or type(r["paused"]) is not bool or r["open"] is not (mode=="public" and not r["paused"]):
  raise SystemExit(1)
 if mode=="invite" and r["invitations"] is not (not r["paused"]):
