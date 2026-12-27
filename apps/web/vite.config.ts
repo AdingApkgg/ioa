@@ -7,7 +7,14 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
-          groups: [{ name: "icons", test: /[/]lucide-react[/]/ }],
+          groups: [
+            // 合并登录必需的小模块，减少高延迟网络下等待空闲连接的轮次。
+            {
+              name: "form",
+              test: /[/]app[/](?:components[/](?:language|provider-icon|challenge|ui[/]input)|lib[/](?:api|factors))[.]tsx?$/,
+            },
+            { name: "icons", test: /[/]lucide-react[/]/ },
+          ],
         },
       },
     },
