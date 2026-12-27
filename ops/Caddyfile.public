@@ -1,0 +1,42 @@
+{
+    admin off
+    log {
+        exclude http.log.error
+    }
+}
+
+# 独立入口，工作目录为本次已校验的发布目录。仅限直接接收公网连接的机器。
+ioa.saop.cc {
+    route {
+        @public {
+            method GET HEAD
+            expression `{http.request.uri} in @@PUBLIC_URIS@@`
+        }
+        handle @public {
+            root * ./public
+            header {
+@@HEADERS@@
+            }
+            @docs path / /login
+            header @docs Cache-Control "no-store, no-transform"
+            header /assets/* Cache-Control "public, max-age=31536000, immutable"
+            @art path /sky.svg /icon.svg
+            header @art Cache-Control "public, max-age=86400"
+            rewrite / /index.html
+            rewrite /login /login.html
+            file_server {
+                disable_canonical_uris
+                precompressed br gzip
+            }
+        }
+        # 仅连接本机的 iOA 或预先配置的私网转发端口，不经公网域名回源。
+        handle {
+            reverse_proxy 127.0.0.1:18180 {
+                header_up Host ioa.saop.cc
+                header_up -X-Ioa-Peer
+                # 旧版源站用此字段取客户端地址。只取实际连接对端，覆盖访客同名头。
+                header_up CF-Connecting-IP {remote_host}
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@ import type { usageTrend } from "../../api/usage";
 import { AppMark } from "./components/app-icon";
 import { Button } from "./components/ui/button";
 import { type Clients, environmentName, number } from "./components/usage-summary";
+import "./workspace.css";
 
 type Report = Awaited<ReturnType<typeof usageTrend>>;
 export async function clientLoader({ request }: { request: Request }) {

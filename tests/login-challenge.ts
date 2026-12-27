@@ -107,6 +107,10 @@ export async function checkPublicNavigation(browser: Browser) {
     assert.equal(calls[3], `GET ${registration}`);
     await page.locator('footer a[href="/info/privacy"]').click();
     await page.locator("section.sheet").waitFor();
+    await page.waitForFunction(() => {
+      const sheet = document.querySelector(".workspace .sheet");
+      return sheet && getComputedStyle(sheet).borderRadius !== "0px";
+    });
     assert.equal(documents, 1);
     assert(calls.every((value) => value === `GET ${session}` || value === `GET ${registration}`));
 
@@ -217,6 +221,9 @@ export async function checkInitialLoad(browser: Browser) {
     assert.match(route.headers()["cache-control"] ?? "", /immutable/);
     for (const r of [doc, route])
       assert.match(r.headers()["content-encoding"] ?? "", /^(?:br|gzip)$/);
+    const inline = await page.locator("style[data-ioa-login]").textContent();
+    assert(inline?.includes(".social-options") && !inline.includes(".workspace"));
+    assert.equal(await page.locator("link[rel=preload][as=style]").count(), 0);
     const email = page.locator("#email");
     const password = page.locator("#password");
     await email.fill("early@example.test");

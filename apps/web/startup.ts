@@ -13,6 +13,7 @@ function hint(rel: string, href: string, low = false) {
   const link = document.createElement("link");
   link.rel = rel;
   link.href = href;
+  if (rel === "preload") link.as = "style";
   if (low) link.fetchPriority = "low";
   document.head.append(link);
 }
@@ -23,7 +24,7 @@ function preload(route: string, low: boolean) {
   for (const url of modules[route] ?? []) {
     if (hinted.has(url)) continue;
     hinted.add(url);
-    hint("modulepreload", url, low);
+    hint(url.endsWith(".css") ? "preload" : "modulepreload", url, low);
   }
 }
 if (!document.querySelector('meta[name="ioa-login"]')) preload(key, false);

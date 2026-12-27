@@ -2,6 +2,7 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { registrationStatus } from "./lib/api";
+import "./workspace.css";
 
 const topics = {
   privacy: {

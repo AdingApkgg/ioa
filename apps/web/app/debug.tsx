@@ -18,6 +18,7 @@ import {
 import type { Snapshot } from "../../api/management";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
+import "./workspace.css";
 export async function clientLoader({ request }: { request: Request }) {
   const r = await fetch("/api/v1/me", { cache: "no-store", signal: request.signal });
   if (r.status === 401) throw redirect("/login");

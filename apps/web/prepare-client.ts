@@ -16,6 +16,7 @@ type Route = {
   module: string;
   clientLoaderModule?: string;
   imports?: string[];
+  css?: string[];
 };
 const { routes } = JSON.parse(json) as { routes: Record<string, Route> };
 const modules: Record<string, string[]> = {};
@@ -24,6 +25,10 @@ for (const route of Object.values(routes)) {
   const files = new Set([route.module, ...(route.imports ?? [])]);
   if (route.clientLoaderModule) files.add(route.clientLoaderModule);
   for (const file of files) assert(/^\/assets\/[\w.-]+\.js$/.test(file), "invalid preload URL");
+  for (const file of route.css ?? []) {
+    assert(/^\/assets\/[\w.-]+\.css$/.test(file), "invalid stylesheet URL");
+    files.add(file);
+  }
   modules[route.index ? "/" : `/${route.path}`] = [...files].filter(
     (file) => !html.includes(`href="${file}"`),
   );
@@ -58,19 +63,22 @@ const sheet = login.match(/<link rel="stylesheet" href="(\/assets\/[\w-]+\.css)"
 assert(sheet?.[1] && login.includes(marker) && login.includes('data-provider="google"'));
 const css = await readFile(dir + sheet[1], "utf8");
 assert(!/<\/style/i.test(css) && Buffer.byteLength(css) < 65536);
+assert(!css.includes(".workspace"), "workspace styles must load with their routes");
+const template = login
+  .replace(marker, () => `<script>${script}</script>${marker}`)
+  // 保留路由生成的 link 供 React 水合匹配。屏幕直接使用内联样式，外链不阻塞首次绘制。
+  .replace(
+    sheet[0],
+    () =>
+      `<style data-ioa-login>${css}</style>${sheet[0].replace("<link ", '<link media="print" ')}`,
+  );
+// 用包含全部入口的模板控制首屏传输量，避免工作区依赖重新进入登录页。
+if (process.env.VITE_IOA_PRODUCTION === "1") {
+  assert(gzipSync(template).length <= 12 * 1024, "login template exceeds 12 KiB gzip budget");
+}
 await mkdir("../../dist", { recursive: true });
 await rename(loginPath, "../../dist/login.html");
-await writeFile(
-  "../../dist/login.html",
-  login
-    .replace(marker, () => `<script>${script}</script>${marker}`)
-    // 保留路由生成的 link 供 React 水合匹配。屏幕直接使用内联样式，外链不阻塞首次绘制。
-    .replace(
-      sheet[0],
-      () =>
-        `<style data-ioa-login>${css}</style>${sheet[0].replace("<link ", '<link media="print" ')}`,
-    ),
-);
+await writeFile("../../dist/login.html", template);
 
 // 压缩只用于静态产物，不涉及带 Cookie 的 API 响应。保留原件给不支持压缩的客户端。
 for (const file of [

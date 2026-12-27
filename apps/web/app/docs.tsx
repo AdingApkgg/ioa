@@ -1,6 +1,7 @@
 import { ArrowLeft, Blocks, BookOpen, UserRound } from "lucide-react";
 import { Link } from "react-router";
 import { catalog } from "../../../packages/auth/catalog";
+import "./workspace.css";
 export default function Docs() {
   return (
     <main className="workspace">

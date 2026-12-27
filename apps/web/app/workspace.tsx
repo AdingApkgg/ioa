@@ -32,6 +32,7 @@ import { post } from "./lib/api";
 import { initialGet } from "./lib/initial";
 import { submit } from "./lib/session";
 import { Operations, type Ops, type Overview, Security } from "./security";
+import "./workspace.css";
 
 export async function clientLoader({ params }: { params: Record<string, string | undefined> }) {
   const section = params.section ?? "";

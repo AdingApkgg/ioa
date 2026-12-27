@@ -1,6 +1,7 @@
 import { Activity, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
+import "./workspace.css";
 
 type Sample = { identity: boolean; worker: boolean; mail: boolean; at: number };
 export default function Status() {

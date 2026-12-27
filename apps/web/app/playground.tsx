@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { Button } from "./components/ui/button";
+import "./workspace.css";
 
 const paths = [
   "/api/auth/.well-known/openid-configuration",
