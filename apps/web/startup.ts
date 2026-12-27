@@ -1,4 +1,5 @@
 import { prepareHome } from "./app/lib/initial";
+import { preloadChallenge } from "./app/lib/login-options";
 
 // 构建时内联在页面头部。只在白名单页面预取固定的同源接口，不转发查询参数或片段。
 declare const IOA_MODULES: Record<string, string[]>;
@@ -25,12 +26,13 @@ function preload(route: string, low: boolean) {
     hint("modulepreload", url, low);
   }
 }
-preload(key, false);
+if (!document.querySelector('meta[name="ioa-login"]')) preload(key, false);
 // 只接受构建清单中的路由名，不接受外部 URL。后续导航也复用当前文档的模块表。
 window.__ioaPreload = (route) => preload(route, true);
 if (path === "/" && !location.search && !location.hash)
   window.addEventListener("load", prepareHome, { once: true });
 if (form && IOA_PRODUCTION) hint("preconnect", "https://challenges.cloudflare.com");
+if (path === "/login" && IOA_PRODUCTION && !location.search) preloadChallenge();
 
 const pending = new Map<string, Promise<Response | null>>();
 function start(url: string) {

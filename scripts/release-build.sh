@@ -18,7 +18,7 @@ source_before=$(source_hash)
 mkdir -p .p2
 mkdir "$out"
 VITE_IOA_PRODUCTION=1 VITE_DEMO_ORIGIN="" timeout 100 bun run build
-if grep -rqlE '127\.0\.0\.1:28671|本地测试环境' apps/web/build/client/;then
+if grep -rqlE '127\.0\.0\.1:28671|本地测试环境' apps/web/build/client/ dist/login.html;then
   echo 'unexpected demo configuration in production output' >&2; exit 1
 fi
 bash scripts/build-edge.sh

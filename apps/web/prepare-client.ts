@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 // SPA 默认只预载根路由。按本次构建的清单生成各页面的依赖表，避免浏览器等入口执行完再发现路由。
@@ -48,6 +48,28 @@ assert(html.includes(marker));
 await writeFile(
   `${dir}/index.html`,
   html.replace(marker, () => `<script>${script}</script>${marker}`),
+);
+
+// 直达登录页的 HTML 由 API 启动时裁剪，只公开当前已配置的登录方式。
+// 登录框在首个文档内可用，不能用未验证的表单发起原生提交。
+const loginPath = `${dir}/login/index.html`;
+const login = await readFile(loginPath, "utf8");
+const sheet = login.match(/<link rel="stylesheet" href="(\/assets\/[\w-]+\.css)"\s*\/?>/);
+assert(sheet?.[1] && login.includes(marker) && login.includes('data-provider="google"'));
+const css = await readFile(dir + sheet[1], "utf8");
+assert(!/<\/style/i.test(css) && Buffer.byteLength(css) < 65536);
+await mkdir("../../dist", { recursive: true });
+await rename(loginPath, "../../dist/login.html");
+await writeFile(
+  "../../dist/login.html",
+  login
+    .replace(marker, () => `<script>${script}</script>${marker}`)
+    // 保留路由生成的 link 供 React 水合匹配。屏幕直接使用内联样式，外链不阻塞首次绘制。
+    .replace(
+      sheet[0],
+      () =>
+        `<style data-ioa-login>${css}</style>${sheet[0].replace("<link ", '<link media="print" ')}`,
+    ),
 );
 
 // 压缩只用于静态产物，不涉及带 Cookie 的 API 响应。保留原件给不支持压缩的客户端。

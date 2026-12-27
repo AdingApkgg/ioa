@@ -40,6 +40,20 @@
 			encode zstd gzip
 			file_server
 		}
+		# 仅直达登录页使用预渲染。授权查询仍由原来的 SPA 处理。
+		@plainLogin {
+			method GET HEAD
+			expression {http.request.uri} == "/login"
+		}
+		handle @plainLogin {
+			header >Cache-Control "no-store, no-transform"
+			encode gzip
+			reverse_proxy api:3000 {
+				header_up -Cookie
+				header_up -Authorization
+				header_up -Referer
+			}
+		}
 		@pages method GET HEAD
 		handle @pages {
 			root * /srv

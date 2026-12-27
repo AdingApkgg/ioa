@@ -3,11 +3,13 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Challenge, useFormSettings } from "./components/challenge";
 import { useLanguage } from "./components/language";
+import { ProviderIcon } from "./components/provider-icon";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { ApiError, post, socialLabels, socialProviders } from "./lib/api";
 import { keyLogin } from "./lib/factors";
 import { prepareWorkspace } from "./lib/initial";
+import { hintedChallenge, loginOptions, preloadChallenge } from "./lib/login-options";
 import { afterLogin, session, submit } from "./lib/session";
 
 export default function Login() {
@@ -18,7 +20,13 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [signedIn, setSignedIn] = useState<boolean>();
+  const [sessionFailed, setSessionFailed] = useState(false);
+  const [hints] = useState(loginOptions);
+  const [reserveChallenge] = useState(hintedChallenge);
+  const [mounted, setMounted] = useState(false);
   useEffect(() => {
+    if (import.meta.env.VITE_IOA_PRODUCTION && !location.search) preloadChallenge();
+    setMounted(true);
     function restored(event: PageTransitionEvent) {
       if (event.persisted) setBusy(false);
     }
@@ -31,8 +39,12 @@ export default function Login() {
     let version = 0;
     async function refresh() {
       const request = ++version;
+      setSignedIn(undefined);
       const active = await session().then(Boolean, () => undefined);
-      if (request === version && active !== undefined) setSignedIn(active);
+      if (request === version) {
+        setSignedIn(active);
+        setSessionFailed(active === undefined);
+      }
     }
     function visible(event: Event) {
       if (event instanceof PageTransitionEvent && !event.persisted) return;
@@ -48,15 +60,20 @@ export default function Login() {
     };
   }, [search]);
   const providers =
-    search || signedIn !== false ? [] : socialProviders.filter((name) => settings?.[name] === true);
-  const [message, setMessage] = useState(
-    hash === "#social-failed"
+    search || loadFailed
+      ? []
+      : settings
+        ? socialProviders.filter((name) => settings[name] === true)
+        : hints;
+  const [message, setMessage] = useState<string>();
+  const notice =
+    message ??
+    (mounted && hash === "#social-failed"
       ? t(
           "未能登录。请先用原方式登录，在安全设置绑定外部账号。",
           "Sign in with your original method and link the account under Security first.",
         )
-      : "",
-  );
+      : "");
   if (!search && signedIn) {
     return (
       <>
@@ -98,13 +115,14 @@ export default function Login() {
       <p className="eyebrow">iOA</p>
       <h1>{t("登录 iOA", "Sign in to iOA")}</h1>
       <p className="lead">
-        {hash === "#email-updated"
+        {mounted && hash === "#email-updated"
           ? "登录邮箱已更改，请用新邮箱重新登录。"
-          : hash === "#password-updated"
+          : mounted && hash === "#password-updated"
             ? "密码已修改，请用新密码重新登录。"
             : t("使用邮箱和密码继续。", "Continue with your email and password.")}
       </p>
       <form
+        method="post"
         onSubmit={async (e) => {
           e.preventDefault();
           if (busy || waiting) return;
@@ -155,6 +173,9 @@ export default function Login() {
             {reveal ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
         </div>
+        {!settings && !loadFailed && reserveChallenge && (
+          <div aria-hidden="true" data-ioa-slot="" className="my-4 h-[65px]" />
+        )}
         <Challenge
           key={nonce}
           siteKey={settings?.siteKey}
@@ -169,7 +190,15 @@ export default function Login() {
             )}
           </p>
         )}
-        {message && <p role="alert">{message}</p>}
+        {sessionFailed && (
+          <p role="alert">
+            {t(
+              "无法确认登录状态，请刷新后重试。",
+              "Could not check your session. Refresh to try again.",
+            )}
+          </p>
+        )}
+        {notice && <p role="alert">{notice}</p>}
         <Button className="mt-7" type="submit" disabled={busy || waiting}>
           {busy
             ? t("正在登录…", "Signing in…")
@@ -179,17 +208,27 @@ export default function Login() {
           <ArrowRight size={18} />
         </Button>
         {providers.length > 0 && (
-          <div className="social-options">
+          <fieldset
+            className="social-options"
+            aria-label={t("第三方登录", "Sign in with")}
+            aria-busy={waiting || signedIn !== false}
+          >
             {providers.map((provider) => (
               <Button
                 key={provider}
+                data-provider={provider}
+                aria-label={t(
+                  `使用 ${socialLabels[provider]} 登录`,
+                  `Sign in with ${socialLabels[provider]}`,
+                )}
                 type="button"
                 variant="outline"
                 className="px-2 text-sm"
-                disabled={busy || waiting}
+                disabled={busy || waiting || signedIn !== false}
                 onClick={async (e) => {
                   const form = e.currentTarget.closest("form");
-                  if (!form || busy || waiting) return;
+                  if (!form || busy || waiting || signedIn !== false || !settings?.[provider])
+                    return;
                   setBusy(true);
                   setMessage("");
                   try {
@@ -222,16 +261,17 @@ export default function Login() {
                   }
                 }}
               >
-                {t(`使用 ${socialLabels[provider]} 登录`, `Sign in with ${socialLabels[provider]}`)}
+                <ProviderIcon name={provider} />
+                {socialLabels[provider]}
               </Button>
             ))}
-          </div>
+          </fieldset>
         )}
       </form>
       <Button
         className="mt-3"
         variant="outline"
-        disabled={busy}
+        disabled={busy || !mounted}
         onClick={async () => {
           setBusy(true);
           try {

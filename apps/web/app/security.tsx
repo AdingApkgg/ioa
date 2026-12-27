@@ -21,6 +21,7 @@ import {
 import { permissions, type StaffRole } from "../../../packages/auth/staff";
 import type { links } from "../../api/external";
 import type { operations, securityOverview } from "../../api/security";
+import { ProviderIcon } from "./components/provider-icon";
 import { parseTotpSetup, TotpSetup } from "./components/totp-setup";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
@@ -652,7 +653,7 @@ function SocialBinding({ providers }: { providers: SocialProvider[] }) {
             className="px-2"
             disabled={busy}
           >
-            绑定 {socialLabels[name]}
+            <ProviderIcon name={name} /> 绑定 {socialLabels[name]}
           </Button>
         ))}
       </div>
@@ -820,7 +821,10 @@ export function Security({
             );
             return (
               <details key={row.id}>
-                <summary>{name ? socialLabels[name] : row.issuer} · 已绑定</summary>
+                <summary>
+                  {name && <ProviderIcon name={name} />}
+                  {name ? socialLabels[name] : row.issuer} · 已绑定
+                </summary>
                 <Task
                   title="解绑外部账号"
                   password

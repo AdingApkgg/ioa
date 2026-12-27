@@ -4,6 +4,8 @@ import { auth, db, pool } from "../../packages/auth/auth";
 import { catalog } from "../../packages/auth/catalog";
 import { origin, required } from "../../packages/config";
 import { openApi } from "../../packages/sdk/contract";
+import { settings } from "./launch";
+import { publicLoginOptions, renderLoginPage } from "./login-page";
 import { prepareEvents, receiveEvents } from "./mail-feedback";
 import { receivers } from "./mail-http";
 import { metrics, observe } from "./metrics";
@@ -40,6 +42,7 @@ async function allow(ip: string, path: string, perMinute?: number) {
 }
 const app = router(
   {
+    loginOptions: publicLoginOptions(settings),
     social: (c, name) => finishSocial(c, valkey, name),
     authorize: secureAuth(valkey, provider(valkey), allow),
     confirmation,
@@ -56,6 +59,8 @@ const app = router(
   },
   origin,
 );
+const page = renderLoginPage(await Bun.file(`${import.meta.dir}/login.html`).text(), settings);
+app.get("/login", (c) => c.html(page));
 const hooks = receivers(process.env);
 app.post("/api/mail/events/:provider", async (c) => {
   const name = c.req.param("provider");

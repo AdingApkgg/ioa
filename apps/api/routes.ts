@@ -44,6 +44,7 @@ async function discovery(response: Response) {
 }
 
 type Services = {
+  loginOptions?: string;
   social?: (c: Context, provider: string) => Promise<Response>;
   authorize: (request: Request) => Promise<Response>;
   metadata: (request: Request) => Promise<Response>;
@@ -126,6 +127,8 @@ export function router(services: Services, origin: string) {
       }
     }
     const res = await services.authorize(c.req.raw);
+    if (path === "/get-session" && res.ok && services.loginOptions)
+      res.headers.set("X-iOA-Login", services.loginOptions);
     return path.startsWith("/.well-known/") ? discovery(res) : res;
   });
   return app;

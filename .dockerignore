@@ -1,6 +1,7 @@
 **
 !dist/
 !dist/server.js
+!dist/login.html
 !dist/peer.js
 !dist/seed.js
 !dist/worker.js
@@ -17,6 +18,7 @@
 !apps/web/build/
 !apps/web/build/client/
 !apps/web/build/client/**
+apps/web/build/client/login
 
 !deploy/Caddyfile.prod
 !dist/caddy

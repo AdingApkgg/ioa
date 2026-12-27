@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { registrationStatus } from "../lib/api";
+import { registrationStatus, socialProviders } from "../lib/api";
+import { challengeScript, rememberLoginOptions } from "../lib/login-options";
 
 // 表单可以先接受本地输入，提交必须等配置和本次人机验证都就绪。
 export function useFormSettings() {
@@ -13,7 +14,14 @@ export function useFormSettings() {
   }, []);
   useEffect(() => {
     registrationStatus()
-      .then(load)
+      .then((data) => {
+        rememberLoginOptions(
+          [...socialProviders.filter((p) => data[p]), ...(data.siteKey ? ["challenge"] : [])].join(
+            " ",
+          ),
+        );
+        load(data);
+      })
       .catch(() => setLoadFailed(true));
     function restored(event: PageTransitionEvent) {
       if (event.persisted) refreshChallenge();
@@ -39,7 +47,7 @@ function widget() {
   if (window.turnstile) return Promise.resolve(window.turnstile);
   loader ??= new Promise<Widget>((ok, fail) => {
     const s = document.createElement("script");
-    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    s.src = challengeScript;
     s.async = true;
     s.onload = () => (window.turnstile ? ok(window.turnstile) : fail());
     s.onerror = () => {

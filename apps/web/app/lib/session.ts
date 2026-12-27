@@ -1,4 +1,5 @@
 import { initialGet } from "./initial";
+import { rememberLoginOptions } from "./login-options";
 
 // 只允许固定的站内目标，带有 OAuth 查询的登录始终沿原授权流程继续。
 export function adminLogin() {
@@ -14,6 +15,7 @@ export type Session = { user: { name: string; email: string } };
 export async function session(): Promise<Session | null> {
   const res = await initialGet("/api/auth/get-session");
   if (!res.ok) throw new Error("暂时无法读取登录状态");
+  rememberLoginOptions(res.headers.get("X-iOA-Login"));
   return res.json();
 }
 

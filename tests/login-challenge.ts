@@ -1,6 +1,18 @@
 import { strict as assert } from "node:assert";
-import type { Browser } from "playwright";
+import type { Browser, Page } from "playwright";
 import { origin } from "../packages/config";
+
+// 登录页和登录配置模块可能都有 login- 前缀，按路由清单识别入口。
+async function loginHint(page: Page) {
+  const url = await page.evaluate(() => {
+    const router = window as Window & {
+      __reactRouterManifest?: { routes: { login: { module: string } } };
+    };
+    return router.__reactRouterManifest?.routes.login.module ?? "";
+  });
+  assert.match(url, /^\/assets\/[\w.-]+\.js$/);
+  return page.locator(`link[rel="modulepreload"][href="${url}"]`);
+}
 
 // 暂停首页的会话响应，确保登录脚本能先到，又不提前读取登录配置或用户资料。
 async function checkHomeHints(
@@ -30,7 +42,7 @@ async function checkHomeHints(
       await route.fulfill({ body: "null", contentType: "application/json" });
     });
     await page.goto(`${origin}/${suffix}`);
-    const hint = page.locator('link[rel="modulepreload"][href^="/assets/login-"]');
+    const hint = await loginHint(page);
     const expected = !suffix && !connection;
     assert.equal(await hint.count(), expected ? 1 : 0);
     if (expected) assert.equal(await hint.getAttribute("fetchpriority"), "low");
@@ -81,12 +93,9 @@ export async function checkPublicNavigation(browser: Browser) {
     assert.equal(headers.cookie, undefined);
     assert.equal(headers.referer, undefined);
     assert.deepEqual(calls, [`GET ${session}`, `GET ${registration}`]);
-    await page
-      .locator('link[rel="modulepreload"][href^="/assets/login-"]')
-      .first()
-      .waitFor({ state: "attached" });
+    await (await loginHint(page)).first().waitFor({ state: "attached" });
     await login.click();
-    await page.locator(".social-options button").first().waitFor();
+    await page.locator('[data-provider="github"]:enabled').waitFor();
     assert.deepEqual(calls, [`GET ${session}`, `GET ${registration}`, `GET ${session}`]);
     const recover = page.locator('a[href="/recover"]');
     const prepared = page.waitForResponse(origin + registration);
@@ -116,7 +125,7 @@ export async function checkPublicNavigation(browser: Browser) {
     assert.equal(calls.length, before);
     const active = page.waitForRequest(origin + registration);
     await login.press("Enter");
-    await page.locator(".social-options button").first().waitFor();
+    await page.locator('[data-provider="github"]:enabled').waitFor();
     assert.match((await (await active).allHeaders()).cookie ?? "", /probe=1/);
     assert.equal(calls.length, before + 2);
     await page.route("**/api/v1/*/*", (route) => route.abort());
@@ -150,7 +159,7 @@ export async function checkPublicNavigation(browser: Browser) {
         await page.locator("button[type=submit]:enabled").waitFor();
         assert.equal(await email.inputValue(), "draft@example.test");
         await page.locator('a[href="/login"]').click();
-        await page.locator(".social-options button").first().waitFor();
+        await page.locator('[data-provider="github"]:enabled').waitFor();
       } else {
         await page.getByRole("heading", { name: "注册尚未开放" }).waitFor();
         assert.equal(await email.count(), 0);
@@ -171,6 +180,11 @@ export async function checkPublicNavigation(browser: Browser) {
 // 暂停入口脚本，确认浏览器不用等 React 执行就能请求登录数据和当前路由。
 export async function checkInitialLoad(browser: Browser) {
   const page = await browser.newPage();
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+  page.on("request", (r) => {
+    if (r.method() !== "GET") failures.push(r.method());
+  });
   page.setDefaultTimeout(10000);
   const registration = "/api/v1/registration";
   const session = "/api/auth/get-session";
@@ -192,7 +206,7 @@ export async function checkInitialLoad(browser: Browser) {
       page.goto(`${origin}/login`, { waitUntil: "commit" }),
       page.waitForResponse(origin + registration),
       page.waitForResponse(origin + session),
-      page.waitForResponse((r) => /\/assets\/login-[\w-]+\.js$/.test(r.url())),
+      page.waitForResponse((r) => /\/assets\/login-(?!options-)[\w-]+\.js$/.test(r.url())),
       page.waitForRequest("**/assets/entry.client-*.js"),
     ]);
     assert(doc);
@@ -203,9 +217,21 @@ export async function checkInitialLoad(browser: Browser) {
     assert.match(route.headers()["cache-control"] ?? "", /immutable/);
     for (const r of [doc, route])
       assert.match(r.headers()["content-encoding"] ?? "", /^(?:br|gzip)$/);
-    assert.equal(await page.locator(".social-options").count(), 0);
+    const email = page.locator("#email");
+    const password = page.locator("#password");
+    await email.fill("early@example.test");
+    await password.fill("typing-before-hydration");
+    await password.press("Enter");
+    const buttons = page.locator(".social-options button");
+    assert((await buttons.count()) > 0);
+    assert.equal(await buttons.locator("svg").count(), await buttons.count());
+    assert.equal(await page.locator("[data-provider]:enabled").count(), 0);
+    assert(await page.locator("button[type=submit]").isDisabled());
     resume();
-    await page.locator(".social-options button").first().waitFor();
+    await page.locator("[data-provider]:enabled").first().waitFor();
+    assert.equal(await email.inputValue(), "early@example.test");
+    assert.equal(await password.inputValue(), "typing-before-hydration");
+    assert.deepEqual(failures, []);
     assert.deepEqual([...calls].sort(), [registration, session].sort());
     assert(await page.evaluate(() => !window.__ioaTake));
     const refreshed = page.waitForResponse(origin + session);
@@ -215,7 +241,7 @@ export async function checkInitialLoad(browser: Browser) {
     assert.equal((await refreshed).status(), 200);
     assert.equal(calls.length, 3);
     console.log(
-      "PASS parallel login data before hydration, compressed assets, no-store and fresh session on return",
+      "PASS login icons and preserved input before hydration, compressed assets, no-store and fresh session on return",
     );
   } finally {
     resume();

@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 export function useLanguage() {
-  const [en, set] = useState(
-    () => typeof window !== "undefined" && localStorage.getItem("ioa.lang") === "en",
-  );
+  const [en, set] = useState(false);
+  useEffect(() => {
+    set(localStorage.getItem("ioa.lang") === "en");
+  }, []);
   const toggle = (
     <button
       className="sub-link float-right mt-0"

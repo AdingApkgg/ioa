@@ -4,6 +4,7 @@ COPY --from=runtime /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=runtime /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 WORKDIR /srv
 COPY deploy/bunfig.toml ./
+COPY --chown=1000:1000 dist/login.html ./
 COPY --chown=1000:1000 dist/server.js dist/migrate.js dist/worker.js ./
 COPY --chown=1000:1000 packages/db/migrations ./packages/db/migrations
 ENV HOME=/tmp
