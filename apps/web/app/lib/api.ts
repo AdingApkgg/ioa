@@ -1,5 +1,5 @@
 import type { SocialProvider } from "../../../../packages/auth/social";
-import { initialGet } from "./initial";
+import { formEndpoint, initialGet } from "./initial";
 
 export { type SocialProvider, socialProviders } from "../../../../packages/auth/social";
 
@@ -10,19 +10,20 @@ export const socialLabels = {
   telegram: "Telegram",
 } as const satisfies Record<SocialProvider, string>;
 
-export async function registrationStatus() {
-  const res = await initialGet("/api/v1/registration");
+export async function formSettings(page: "login" | "registration" = "registration") {
+  const res = await initialGet(formEndpoint(`/${page}`));
   if (!res.ok) throw new Error("读取失败");
-  return res.json() as Promise<
-    {
-      open: boolean;
-      mailAvailable: boolean;
-      invitations?: boolean;
-      siteKey?: string;
-      operator?: string;
-      support?: string;
-    } & Partial<Record<SocialProvider, boolean>>
-  >;
+  const data = await res.json();
+  if (typeof data?.siteKey !== "string" || typeof data.mailAvailable !== "boolean")
+    throw new Error("登录配置无效");
+  return data as {
+    open?: boolean;
+    mailAvailable: boolean;
+    invitations?: boolean;
+    siteKey: string;
+    operator?: string;
+    support?: string;
+  } & Partial<Record<SocialProvider, boolean>>;
 }
 const errors: Record<string, string> = {
   wrong_password: "当前密码不正确。",
@@ -72,11 +73,12 @@ export class ApiError extends Error {
     super(errors[code] ?? "操作未完成，请刷新页面重试。");
   }
 }
-export async function post(path: string, body: Record<string, unknown>) {
+export async function post(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
   const response = await fetch(`/api/v1/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   const result = await response.json();
   if (!response.ok) throw new ApiError(result.error);

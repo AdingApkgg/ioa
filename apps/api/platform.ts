@@ -144,9 +144,14 @@ export function platform(
     const { user } = await account(c.req.raw);
     return c.json(await usage(user.id, new URL(c.req.url).searchParams));
   });
-  app.get("/registration", async (c) => {
+  // 登录只需当前实例的公开配置，不能因注册策略或暂停开关读取失败而阻塞。
+  app.get("/login-options", (c) => {
     if (production && settings.siteKey && c.req.header("Sec-Fetch-Site") === "same-origin")
       Bun.dns.prefetch("challenges.cloudflare.com");
+    const { siteKey, github, google, discord, telegram } = settings;
+    return c.json({ siteKey, github, google, discord, telegram, mailAvailable: !mailDisabled });
+  });
+  app.get("/registration", async (c) => {
     return c.json({
       ...(await registrationFlags(cache)),
       mailAvailable: !mailDisabled,

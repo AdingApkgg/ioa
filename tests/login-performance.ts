@@ -1,0 +1,241 @@
+import { strict as assert } from "node:assert";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
+import { chromium, type Page } from "playwright";
+
+// 只读生产构建。所有请求都由隔离夹具处理，不使用真实用户、站点或验证服务。
+const origin = "https://ioa.test";
+const options = "/api/v1/login-options";
+const session = "/api/auth/get-session";
+const start = "/api/v1/social/start";
+const providers = ["google", "github", "discord", "telegram"];
+const login = (await readFile("dist/login.html", "utf8")).replace(
+  "<head>",
+  `<head><meta name="ioa-login" content="${providers.join(" ")} challenge">`,
+);
+assert(login.includes('name="ioa-login"'));
+assert(gzipSync(login).byteLength <= 12 * 1024);
+const settings = {
+  siteKey: "fixture",
+  mailAvailable: true,
+  ...Object.fromEntries(providers.map((name) => [name, true])),
+};
+const widget = (quiet: boolean) => `window.turnstile = {
+  quiet: ${quiet},
+  render(el, options) {
+    if (this.quiet) {
+      this.quiet = false;
+      return "0";
+    }
+    const id = setTimeout(() => options.callback('fixture'), 80);
+    return String(id);
+  },
+  remove(id) { clearTimeout(Number(id)); }
+}`;
+const browser = await chromium.launch({
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  headless: true,
+  args: [
+    "--no-proxy-server",
+    "--disable-background-networking",
+    "--host-resolver-rules=MAP * ~NOTFOUND",
+  ],
+});
+
+async function fixture(page: Page, mode: "cold" | "stalled" | "script" | "quiet") {
+  const calls: string[] = [];
+  const errors: string[] = [];
+  page.setDefaultTimeout(mode === "quiet" ? 18000 : 12000);
+  page.on("pageerror", (error) => errors.push(error.message));
+  let scriptFailed = mode === "script";
+  await page.route("**/*", async (route) => {
+    const req = route.request();
+    const { origin: host, pathname: path } = new URL(req.url());
+    if (host === "https://challenges.cloudflare.com" && path === "/turnstile/v0/api.js") {
+      if (scriptFailed) return route.abort();
+      return route.fulfill({
+        contentType: "application/javascript",
+        body: widget(mode === "quiet"),
+      });
+    }
+    if (host === origin) {
+      if (path === "/login") {
+        await delay(190);
+        return route.fulfill({ contentType: "text/html;charset=utf-8", body: login });
+      }
+      if (/^\/assets\/[\w.-]+\.(js|css)$/.test(path) || ["/sky.svg", "/icon.svg"].includes(path)) {
+        await delay(75);
+        return route.fulfill({ path: `apps/web/build/client${path}` });
+      }
+      if (path === options || path === session) {
+        const first = !calls.includes(path);
+        calls.push(path);
+        if (mode === "stalled" && first) {
+          // 维持挂起，等待实际的请求时限触发。
+          return;
+        }
+        await delay(170);
+        return route.fulfill({ json: path === options ? settings : null });
+      }
+      if (req.method() === "POST" && path === start) {
+        calls.push(path);
+        assert.deepEqual(req.postDataJSON(), { provider: "github", challenge: "fixture" });
+        return route.fulfill({ status: 409, json: { error: "already_signed_in" } });
+      }
+    }
+    errors.push(path);
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    const seen = new Set<string>();
+    function mark(name: string) {
+      if (seen.has(name)) return;
+      seen.add(name);
+      performance.mark(name);
+    }
+    new MutationObserver(() => {
+      const buttons = document.querySelectorAll("button[data-provider]");
+      if (buttons.length !== 4) return;
+      if (
+        !seen.has("icons") &&
+        [...buttons].every((b) => b.querySelector("svg")?.getBoundingClientRect().width)
+      )
+        mark("icons");
+      if ([...buttons].every((b) => b.matches(":enabled"))) mark("enabled");
+    }).observe(document, { attributes: true, childList: true, subtree: true });
+    document.addEventListener(
+      "click",
+      (e) => {
+        if (e.target instanceof Element && e.target.closest("[data-provider]")) mark("click");
+      },
+      true,
+    );
+  });
+  await page.goto(`${origin}/login`, { waitUntil: "domcontentloaded" });
+  const github = page.locator('button[data-provider="github"]');
+  if (mode === "stalled") {
+    await page.locator("#email").fill("draft@example.test");
+    await page.getByText("无法加载登录配置和会话。", { exact: false }).first().waitFor();
+    assert.equal(await page.locator("[data-provider]:enabled").count(), 0);
+    assert.equal(calls.length, 2);
+    const retry = page.getByRole("button", { name: "重新加载" });
+    await retry.click();
+    assert.equal(await page.locator("#email").inputValue(), "draft@example.test");
+  } else if (mode === "script" || mode === "quiet") {
+    const retry = page.getByRole("button", { name: "重试验证" });
+    await retry.waitFor();
+    if (mode === "quiet")
+      await page.getByRole("status").filter({ hasText: "仍在等待验证" }).waitFor();
+    assert(await github.isDisabled());
+    scriptFailed = false;
+    await retry.click();
+  }
+  await page.waitForFunction(
+    () =>
+      performance.getEntriesByName("enabled").length &&
+      performance.getEntriesByName("first-contentful-paint").length,
+  );
+  const count = mode === "stalled" ? 2 : 1;
+  assert.deepEqual(calls.sort(), Array(count).fill([options, session]).flat().sort());
+  assert.equal(await page.locator("[data-provider]:enabled").count(), 4);
+  await github.click();
+  await page.getByRole("link", { name: "绑定或管理外部账号" }).waitFor();
+  // 仅用于回收本页的预取请求，并检查是否有迟到的重复提交。耗时只读前面记录的时点。
+  await page.waitForLoadState("networkidle");
+  assert.equal(calls.length, count * 2 + 1);
+  assert.equal(calls.at(-1), start);
+  assert.deepEqual(errors, []);
+  return page.evaluate(() => {
+    function time(key: string) {
+      const value = performance.getEntriesByName(key)[0];
+      if (!value) throw new Error(`missing ${key}`);
+      return Math.round(value.startTime);
+    }
+    return {
+      fcp: time("first-contentful-paint"),
+      icons: time("icons"),
+      enabled: time("enabled"),
+      clickToStart: time(`${location.origin}/api/v1/social/start`) - time("click"),
+    };
+  });
+}
+
+async function checkAccount() {
+  const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
+  try {
+    const requests: string[] = [];
+    const errors: string[] = [];
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("**/*", (route) => {
+      const req = route.request();
+      const { origin: host, pathname: path } = new URL(req.url());
+      requests.push(path);
+      if (host === origin && req.method() === "GET") {
+        if (path === "/account") return route.fulfill({ path: "apps/web/build/client/index.html" });
+        if (path === "/api/v1/workspace/account")
+          return route.fulfill({
+            json: {
+              data: { me: { email: "reader@example.test", name: "读者" }, devices: [], grants: [] },
+            },
+          });
+        if (/^\/(assets|avatars)\/[\w.-]+\.(js|css|svg)$/.test(path) || path === "/icon.svg")
+          return route.fulfill({ path: `apps/web/build/client${path}` });
+      }
+      errors.push(path);
+      return route.abort();
+    });
+    await page.goto(`${origin}/account`);
+    await page.getByText("reader@example.test", { exact: false }).waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".workspace .sheet");
+      return el && parseFloat(getComputedStyle(el).paddingLeft) > 0;
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(
+      requests.filter((path) => path.startsWith("/api/")),
+      ["/api/v1/workspace/account"],
+    );
+    assert(
+      !requests.some((path) => /^\/assets\/(security|admin|developer|applications)-/.test(path)),
+    );
+    assert(requests.some((path) => /^\/assets\/account-/.test(path)));
+    console.log("PASS account route loads only its own workspace data and modules");
+  } finally {
+    await page.context().close();
+  }
+}
+try {
+  await checkAccount();
+  const samples: Awaited<ReturnType<typeof fixture>>[] = [];
+  for (const mode of [
+    "cold",
+    "cold",
+    "cold",
+    "cold",
+    "cold",
+    "stalled",
+    "script",
+    "quiet",
+  ] as const) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 860 }, locale: "zh-CN" });
+    try {
+      const row = await fixture(page, mode);
+      console.log(mode, JSON.stringify(row));
+      if (mode === "cold") samples.push(row);
+    } finally {
+      await page.context().close();
+    }
+  }
+  const budgets = { fcp: 500, icons: 500, enabled: 900, clickToStart: 100 };
+  for (const key of Object.keys(budgets) as (keyof typeof budgets)[]) {
+    const sorted = samples.map((s) => s[key]).sort((a, b) => a - b);
+    const p75 = sorted[Math.ceil(0.75 * sorted.length) - 1];
+    console.log(key, "P75", p75, "ms");
+    assert(p75 !== undefined && p75 <= budgets[key], `${key} exceeds ${budgets[key]} ms`);
+  }
+  console.log("PASS isolated login budget, deadlines, retry and single POST");
+} finally {
+  await browser.close();
+}

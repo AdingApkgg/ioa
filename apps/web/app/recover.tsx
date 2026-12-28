@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router";
-import { Challenge, useFormSettings } from "./components/challenge";
+import { Challenge, LoadError, useFormSettings } from "./components/challenge";
 import { useLanguage } from "./components/language";
 
 import { Button } from "./components/ui/button";
@@ -9,7 +9,8 @@ import { post } from "./lib/api";
 
 export default function Recover() {
   const { t, toggle } = useLanguage();
-  const { settings, loadFailed, nonce, waiting, setVerified, refreshChallenge } = useFormSettings();
+  const { settings, loadFailed, retrySettings, nonce, waiting, setVerified, refreshChallenge } =
+    useFormSettings();
   const { search, hash, state } = useLocation();
   const [token] = useState(() =>
     typeof window === "undefined"
@@ -21,9 +22,10 @@ export default function Recover() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  if (loadFailed) throw new Error("读取失败");
-  if (!settings && (state !== "email-draft" || search || hash || token))
+  if (!settings && (state !== "email-draft" || search || hash || token)) {
+    if (loadFailed) return <LoadError retry={retrySettings} t={t} />;
     return <p role="status">{t("正在检查邮件服务…", "Checking mail service…")}</p>;
+  }
   if (settings && !settings.mailAvailable)
     return (
       <>
@@ -91,11 +93,14 @@ export default function Recover() {
             minLength={token ? 12 : undefined}
             placeholder={token ? "至少 12 个字符" : "name@example.com"}
           />
+          {loadFailed && <LoadError retry={retrySettings} t={t} />}
           {!token && (
             <Challenge
               key={nonce}
               siteKey={settings?.siteKey}
               action="recover"
+              t={t}
+              onRetry={refreshChallenge}
               onReadyChange={setVerified}
             />
           )}

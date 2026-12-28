@@ -1,7 +1,7 @@
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Challenge, useFormSettings } from "./components/challenge";
+import { Challenge, LoadError, useFormSettings } from "./components/challenge";
 import { useLanguage } from "./components/language";
 import { ProviderIcon } from "./components/provider-icon";
 import { Button } from "./components/ui/button";
@@ -16,10 +16,12 @@ export default function Login() {
   const { t, toggle } = useLanguage();
   const { search, hash } = useLocation();
   const navigate = useNavigate();
-  const { settings, loadFailed, nonce, waiting, setVerified, refreshChallenge } = useFormSettings();
+  const { settings, loadFailed, retrySettings, nonce, waiting, setVerified, refreshChallenge } =
+    useFormSettings("login");
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [signedIn, setSignedIn] = useState<boolean>();
+  const sessionVersion = useRef(0);
   const [sessionFailed, setSessionFailed] = useState(false);
   const [hints] = useState(loginOptions);
   const [reserveChallenge] = useState(hintedChallenge);
@@ -33,32 +35,32 @@ export default function Login() {
     window.addEventListener("pageshow", restored);
     return () => window.removeEventListener("pageshow", restored);
   }, []);
+  const refreshSession = useCallback(async () => {
+    const request = ++sessionVersion.current;
+    setSignedIn(undefined);
+    setSessionFailed(false);
+    const active = await session().then(Boolean, () => undefined);
+    if (request === sessionVersion.current) {
+      setSignedIn(active);
+      setSessionFailed(active === undefined);
+    }
+  }, []);
   useEffect(() => {
     // 带授权请求的登录页由原 OAuth 流程决定是否需要重新登录。
     if (search) return;
-    let version = 0;
-    async function refresh() {
-      const request = ++version;
-      setSignedIn(undefined);
-      const active = await session().then(Boolean, () => undefined);
-      if (request === version) {
-        setSignedIn(active);
-        setSessionFailed(active === undefined);
-      }
-    }
     function visible(event: Event) {
       if (event instanceof PageTransitionEvent && !event.persisted) return;
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") void refreshSession();
     }
-    void refresh();
+    void refreshSession();
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("pageshow", visible);
     return () => {
-      version++;
+      sessionVersion.current++;
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("pageshow", visible);
     };
-  }, [search]);
+  }, [search, refreshSession]);
   const providers =
     search || loadFailed
       ? []
@@ -180,23 +182,20 @@ export default function Login() {
           key={nonce}
           siteKey={settings?.siteKey}
           action="login"
+          t={t}
+          onRetry={refreshChallenge}
           onReadyChange={setVerified}
         />
-        {loadFailed && (
-          <p role="alert">
-            {t(
-              "登录配置加载失败，请刷新后重试。",
-              "Could not load sign-in settings. Please refresh.",
-            )}
-          </p>
-        )}
-        {sessionFailed && (
-          <p role="alert">
-            {t(
-              "无法确认登录状态，请刷新后重试。",
-              "Could not check your session. Refresh to try again.",
-            )}
-          </p>
+        {(loadFailed || (sessionFailed && !search)) && (
+          <LoadError
+            t={t}
+            session={sessionFailed && !search}
+            settings={loadFailed}
+            retry={() => {
+              if (loadFailed) void retrySettings();
+              if (sessionFailed && !search) void refreshSession();
+            }}
+          />
         )}
         {notice && <p role="alert">{notice}</p>}
         <Button className="mt-7" type="submit" disabled={busy || waiting}>
@@ -232,30 +231,37 @@ export default function Login() {
                   setBusy(true);
                   setMessage("");
                   try {
-                    // 另一个标签可能刚完成登录，避免把已登录会话当作匿名登录发起。
-                    if (await session()) {
-                      setSignedIn(true);
-                      setBusy(false);
-                      return;
-                    }
-                    // 查询会话期间验证也可能过期。再次读取当前表单，禁止提交空令牌。
+                    // 跨标签会话变化由同一次 POST 判定。服务端在消费验证令牌前返回 409。
                     const challenge = new FormData(form).get("challenge");
                     if (!form.isConnected || (settings?.siteKey && !challenge)) {
                       setBusy(false);
                       return;
                     }
+                    const start = post(
+                      "social/start",
+                      { provider, challenge },
+                      AbortSignal.timeout(12000),
+                    );
                     prepareWorkspace();
-                    const { url } = await post("social/start", { provider, challenge });
+                    const { url } = await start;
                     location.assign(url);
                   } catch (err) {
                     if (err instanceof ApiError && err.code === "already_signed_in") {
+                      sessionVersion.current++;
                       setSignedIn(true);
                       setBusy(false);
                       return;
                     }
                     refreshChallenge();
                     setMessage(
-                      err instanceof Error ? err.message : t("登录失败", "Sign-in failed"),
+                      err instanceof DOMException && err.name === "TimeoutError"
+                        ? t(
+                            "登录请求超时，请重新验证后再试。",
+                            "Sign-in timed out. Verify and try again.",
+                          )
+                        : err instanceof Error
+                          ? err.message
+                          : t("登录失败", "Sign-in failed"),
                     );
                     setBusy(false);
                   }
@@ -298,11 +304,7 @@ export default function Login() {
         <Link
           className="sub-link"
           to={`/register${search}`}
-          state={
-            !search && settings?.mailAvailable && (settings.open || settings.invitations)
-              ? "email-draft"
-              : null
-          }
+          state={!search && settings?.mailAvailable ? "email-draft" : null}
         >
           {t("注册账号", "Create account")}
         </Link>

@@ -1,4 +1,3 @@
-import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 export async function factor(path: string, data?: Record<string, unknown>) {
   const r = await fetch(`/api/auth/${path}`, {
     method: data ? "POST" : "GET",
@@ -17,12 +16,18 @@ export async function factor(path: string, data?: Record<string, unknown>) {
   return r.json();
 }
 export async function registerKey(name: string, password: string) {
-  const optionsJSON = await factor("passkey/generate-register-options");
+  const [optionsJSON, { startRegistration }] = await Promise.all([
+    factor("passkey/generate-register-options"),
+    import("@simplewebauthn/browser"),
+  ]);
   const response = await startRegistration({ optionsJSON });
   await factor("passkey/verify-registration", { name, response, password });
 }
 export async function keyLogin() {
-  const optionsJSON = await factor("passkey/generate-authenticate-options");
+  const [optionsJSON, { startAuthentication }] = await Promise.all([
+    factor("passkey/generate-authenticate-options"),
+    import("@simplewebauthn/browser"),
+  ]);
   const response = await startAuthentication({ optionsJSON });
   await factor("passkey/verify-authentication", { response });
 }

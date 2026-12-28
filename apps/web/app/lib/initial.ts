@@ -1,6 +1,6 @@
 declare global {
   interface Window {
-    __ioaTake?: (url: string) => Promise<Response | null> | undefined;
+    __ioaTake?: (url: string) => Promise<Response> | undefined;
     __ioaPreload?: (route: string) => void;
   }
 }
@@ -16,6 +16,22 @@ const pages = new Set([
   "/info/changelog",
 ]);
 const flags = "/api/v1/registration";
+const login = "/api/v1/login-options";
+export function formEndpoint(path: string) {
+  return path === "/login" ? login : flags;
+}
+
+// 预取项的存活时间和网络时限相互独立，接手后仍可中止响应体读取。
+export function readInitial(url: string, preview?: AbortSignal) {
+  const deadline = AbortSignal.timeout(url.startsWith("/api/v1/workspace/") ? 15000 : 6500);
+  return fetch(url, {
+    cache: "no-store",
+    signal: preview ? AbortSignal.any([preview, deadline]) : deadline,
+    ...(preview
+      ? ({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" } as const)
+      : {}),
+  });
+}
 const homeLinks = ["/login", "/docs"];
 const neighbors = new Map([
   ["/", [...homeLinks, "/info/:topic"]],
@@ -28,7 +44,7 @@ let preview:
   | {
       to: string;
       until: number;
-      promise: Promise<Response | null>;
+      promise: Promise<Response>;
       timer: number;
       controller: AbortController;
     }
@@ -62,7 +78,8 @@ export function prepareHome() {
 
 // 已点击登录时让账号中心的静态模块与本人验证并行。资料仍等登录成功后读取。
 export function prepareWorkspace() {
-  if (!location.search && allowed()) window.__ioaPreload?.("/:section");
+  if (!location.search && allowed())
+    window.__ioaPreload?.(location.hash === "#admin" ? "/admin" : "/account");
 }
 
 // 只有访客主动靠近表单入口才提前读取公开配置。绝不提前检查会话或访问工作区。
@@ -72,18 +89,15 @@ function prepare(to: string) {
   if (!forms.has(to) || (preview?.to === to && preview.until > performance.now())) return;
   discard();
   const controller = new AbortController();
+  const promise = readInitial(formEndpoint(to), controller.signal);
+  // 未进入页面时可以直接丢弃，接手后保留原请求的错误和时限。
+  void promise.catch(() => {});
   preview = {
     to,
     until: performance.now() + 5000,
     timer: window.setTimeout(discard, 5000),
     controller,
-    promise: fetch(flags, {
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal: controller.signal,
-    }).catch(() => null),
+    promise,
   };
 }
 
@@ -130,20 +144,22 @@ export function preparePublicLinks(path: string) {
 
 // 首屏请求和下一页的公开配置都只能消费一次。重新验证必须回源。
 export async function initialGet(url: string) {
-  let pending = window.__ioaTake?.(url);
-  if (url === flags && preview) {
+  const pending = window.__ioaTake?.(url);
+  if ((url === login || url === flags) && preview) {
     if (
       !pending &&
+      url === formEndpoint(preview.to) &&
       !location.search &&
       !location.hash &&
       location.pathname === preview.to &&
       preview.until > performance.now() &&
       allowed()
     ) {
-      pending = preview.promise;
+      const request = preview.promise;
       clearTimeout(preview.timer);
       preview = undefined;
+      return request;
     } else discard();
   }
-  return (pending && (await pending)) || fetch(url, { cache: "no-store" });
+  return pending ?? readInitial(url);
 }

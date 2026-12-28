@@ -166,17 +166,27 @@ try {
     assert.equal(await user.getByRole("button", button).count(), 0);
   }
   assert.equal(await visitor.getByRole("link", manageLink).count(), 0);
-  // 页面打开后另一个标签完成登录时，点击不应再向登录接口发送冲突请求。
-  let starts = 0;
-  visitor.on("request", (req) => {
-    if (req.url() === `${origin}/api/v1/social/start`) starts++;
+  // 另一标签完成登录。使用同一隔离浏览器上下文更新会话，不让旧页面提前重查。
+  const github = visitor.locator('[data-provider="github"]:enabled');
+  await github.waitFor();
+  const sibling = await visitor.request.post(`${issuer}/sign-in/email`, {
+    headers: { Origin: origin },
+    data: { email: "traveler@example.com", password: required("DEMO_PASSWORD") },
   });
-  await visitor.route("**/api/auth/get-session", (route) =>
-    route.fulfill({ json: { user: { name: "Traveler" } } }),
-  );
-  await visitor.getByRole("button", { name: "使用 GitHub 登录", exact: true }).click();
+  assert.equal(sibling.status(), 200);
+  const attempts: string[] = [];
+  visitor.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/social/start" || path === "/api/auth/get-session") attempts.push(path);
+  });
+  const [race] = await Promise.all([
+    visitor.waitForResponse(`${origin}/api/v1/social/start`),
+    github.click(),
+  ]);
+  assert.equal(race.status(), 409);
   await visitor.getByRole("link", manageLink).waitFor();
-  assert.equal(starts, 0);
+  assert.deepEqual(attempts, ["/api/v1/social/start"]);
+  await failure(race.headers()["x-request-id"], "already_signed_in", 409);
   await visitor.context().close();
   console.log("PASS anonymous social buttons, signed-in security link and login conflict");
   const draft = (appId: string, kind: string, scopes: string[]) => ({

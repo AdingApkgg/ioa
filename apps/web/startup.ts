@@ -1,4 +1,4 @@
-import { prepareHome } from "./app/lib/initial";
+import { formEndpoint, prepareHome, readInitial } from "./app/lib/initial";
 import { preloadChallenge } from "./app/lib/login-options";
 
 // 构建时内联在页面头部。只在白名单页面预取固定的同源接口，不转发查询参数或片段。
@@ -8,7 +8,7 @@ declare const IOA_PRODUCTION: boolean;
 const path = location.pathname.replace(/\/$/, "") || "/";
 const workspace = ["/account", "/security", "/developer", "/admin"].includes(path);
 const form = ["/login", "/register", "/recover"].includes(path);
-const key = workspace ? "/:section" : /^\/info\/[^/]+$/.test(path) ? "/info/:topic" : path;
+const key = /^\/info\/[^/]+$/.test(path) ? "/info/:topic" : path;
 function hint(rel: string, href: string, low = false) {
   const link = document.createElement("link");
   link.rel = rel;
@@ -35,15 +35,15 @@ if (path === "/" && !location.search && !location.hash)
 if (form && IOA_PRODUCTION) hint("preconnect", "https://challenges.cloudflare.com");
 if (path === "/login" && IOA_PRODUCTION && !location.search) preloadChallenge();
 
-const pending = new Map<string, Promise<Response | null>>();
+const pending = new Map<string, Promise<Response>>();
 function start(url: string) {
-  pending.set(
-    url,
-    fetch(url, { cache: "no-store" }).catch(() => null),
-  );
+  const request = readInitial(url);
+  // 水合前就可能失败。保留原始拒绝供页面显示重试，不自动补发。
+  void request.catch(() => {});
+  pending.set(url, request);
 }
 if (workspace) start(`/api/v1/workspace${path}`);
-if (form) start("/api/v1/registration");
+if (form) start(formEndpoint(path));
 if (path === "/" || path === "/device" || (path === "/login" && !location.search))
   start("/api/auth/get-session");
 

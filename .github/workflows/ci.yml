@@ -35,6 +35,15 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work \
             oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 \
             sh -ec 'bun install --frozen-lockfile --ignore-scripts && bun run lint && bun run check && bun run test:unit && bun run test:server'
+      - name: 登录页生产构建、冷开预算和故障恢复
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work \
+            -e VITE_IOA_PRODUCTION=1 -e VITE_DEMO_ORIGIN= \
+            oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 \
+            sh -ec 'bun run --cwd apps/web build && bun build tests/login-performance.ts --target=node --packages=external --outfile=dist/login-performance.mjs'
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome || command -v chromium)"
+          test -x "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
+          node dist/login-performance.mjs
       - name: 验证运维脚本及告警状态转换
         run: |
           for file in ops/*.sh ops/continuity/*.sh scripts/*.sh; do bash -n "$file"; done

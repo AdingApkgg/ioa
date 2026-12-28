@@ -33,7 +33,17 @@ for (const route of Object.values(routes)) {
     (file) => !html.includes(`href="${file}"`),
   );
 }
-assert(modules["/"] && modules["/login"] && modules["/:section"]);
+for (const path of ["/", "/login", "/account", "/security", "/developer", "/admin"])
+  assert(modules[path]?.length, `missing modules for ${path}`);
+for (const route of Object.values(routes)) {
+  if (!route.path || !["security", "developer", "admin"].includes(route.path)) continue;
+  for (const path of ["/account", "/login"]) {
+    assert(
+      !modules[path]?.includes(route.module) && !html.includes(`href="${route.module}"`),
+      `${path} preloads ${route.path}`,
+    );
+  }
+}
 const build = await Bun.build({
   entrypoints: ["./startup.ts"],
   target: "browser",

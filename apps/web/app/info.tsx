@@ -1,7 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
-import { registrationStatus } from "./lib/api";
+import { formSettings } from "./lib/api";
 import "./workspace.css";
 
 const topics = {
@@ -81,9 +81,9 @@ const topics = {
   },
 };
 export default function Info() {
-  const [settings, load] = useState<Awaited<ReturnType<typeof registrationStatus>>>();
+  const [settings, load] = useState<Awaited<ReturnType<typeof formSettings>>>();
   useEffect(() => {
-    registrationStatus()
+    formSettings()
       .then(load)
       .catch(() => {});
   }, []);

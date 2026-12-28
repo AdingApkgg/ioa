@@ -69,6 +69,7 @@ export async function checkPublicNavigation(browser: Browser) {
   );
   const page = await browser.newPage({ viewport: { width: 390, height: 830 } });
   const session = "/api/auth/get-session";
+  const options = "/api/v1/login-options";
   const registration = "/api/v1/registration";
   const calls: string[] = [];
   let documents = 0;
@@ -80,23 +81,26 @@ export async function checkPublicNavigation(browser: Browser) {
       if (request.resourceType() === "document") documents++;
       if (path.startsWith("/api/")) calls.push(`${request.method()} ${path}`);
     });
+    await page.route("**/api/v1/login-options", (route) =>
+      route.fulfill({ json: { siteKey: "", github: true, mailAvailable: true } }),
+    );
     await page.route("**/api/v1/registration", (route) =>
       route.fulfill({
-        json: { open: false, invitations: true, github: true, mailAvailable: true },
+        json: { siteKey: "", open: false, invitations: true, github: true, mailAvailable: true },
       }),
     );
     await page.goto(origin);
     const login = page.locator('a[href="/login"]').first();
-    const loading = page.waitForRequest(origin + registration);
+    const loading = page.waitForRequest(origin + options);
     await login.hover();
     const headers = await (await loading).allHeaders();
     assert.equal(headers.cookie, undefined);
     assert.equal(headers.referer, undefined);
-    assert.deepEqual(calls, [`GET ${session}`, `GET ${registration}`]);
+    assert.deepEqual(calls, [`GET ${session}`, `GET ${options}`]);
     await (await loginHint(page)).first().waitFor({ state: "attached" });
     await login.click();
     await page.locator('[data-provider="github"]:enabled').waitFor();
-    assert.deepEqual(calls, [`GET ${session}`, `GET ${registration}`, `GET ${session}`]);
+    assert.deepEqual(calls, [`GET ${session}`, `GET ${options}`, `GET ${session}`]);
     const recover = page.locator('a[href="/recover"]');
     const prepared = page.waitForResponse(origin + registration);
     await recover.focus();
@@ -112,11 +116,18 @@ export async function checkPublicNavigation(browser: Browser) {
       return sheet && getComputedStyle(sheet).borderRadius !== "0px";
     });
     assert.equal(documents, 1);
-    assert(calls.every((value) => value === `GET ${session}` || value === `GET ${registration}`));
+    assert(
+      calls.every(
+        (value) =>
+          value === `GET ${session}` ||
+          value === `GET ${registration}` ||
+          value === `GET ${options}`,
+      ),
+    );
 
     // 未消费的请求不跨页面生命周期。节省流量时点击照常按需请求。
     await page.goto(origin);
-    const unused = page.waitForResponse(origin + registration);
+    const unused = page.waitForResponse(origin + options);
     await login.focus();
     await unused;
     await page.evaluate(() => {
@@ -127,13 +138,14 @@ export async function checkPublicNavigation(browser: Browser) {
     await page.locator('a[href="/docs"]').first().focus();
     await login.focus();
     assert.equal(calls.length, before);
-    const active = page.waitForRequest(origin + registration);
+    const active = page.waitForRequest(origin + options);
     await login.press("Enter");
     await page.locator('[data-provider="github"]:enabled').waitFor();
     assert.match((await (await active).allHeaders()).cookie ?? "", /probe=1/);
     assert.equal(calls.length, before + 2);
     await page.route("**/api/v1/*/*", (route) => route.abort());
     for (const path of ["recover", "register"]) {
+      let attempts = 0;
       let resume!: () => void;
       const gate = new Promise<void>((resolve) => {
         resume = resolve;
@@ -142,9 +154,12 @@ export async function checkPublicNavigation(browser: Browser) {
         "**/api/v1/registration",
         async (route) => {
           await gate;
-          return route.fulfill({ json: { open: false, mailAvailable: true, invitations: false } });
+          if (++attempts === 1) return route.fulfill({ status: 503, json: {} });
+          return route.fulfill({
+            json: { siteKey: "", open: false, mailAvailable: true, invitations: false },
+          });
         },
-        { times: 1 },
+        { times: 2 },
       );
       const email = page.locator("input[type=email]");
       const submit = page.locator("button[type=submit]");
@@ -159,6 +174,13 @@ export async function checkPublicNavigation(browser: Browser) {
       } finally {
         resume();
       }
+      const retry = page.getByRole("button", { name: "重新加载" });
+      await retry.waitFor();
+      assert.equal(await email.count(), 1, `${path} lost the draft on config failure`);
+      assert.equal(await email.inputValue(), "draft@example.test");
+      assert(await submit.isDisabled());
+      assert.equal(attempts, 1);
+      await retry.click();
       if (path === "recover") {
         await page.locator("button[type=submit]:enabled").waitFor();
         assert.equal(await email.inputValue(), "draft@example.test");
@@ -168,6 +190,7 @@ export async function checkPublicNavigation(browser: Browser) {
         await page.getByRole("heading", { name: "注册尚未开放" }).waitFor();
         assert.equal(await email.count(), 0);
       }
+      assert.equal(attempts, 2);
     }
     assert(!calls.some((c) => c.startsWith("POST ")));
     console.log(
@@ -190,7 +213,7 @@ export async function checkInitialLoad(browser: Browser) {
     if (r.method() !== "GET") failures.push(r.method());
   });
   page.setDefaultTimeout(10000);
-  const registration = "/api/v1/registration";
+  const options = "/api/v1/login-options";
   const session = "/api/auth/get-session";
   const calls: string[] = [];
   let resume!: () => void;
@@ -198,6 +221,12 @@ export async function checkInitialLoad(browser: Browser) {
     resume = resolve;
   });
   try {
+    // 挂起入口模块时 Chromium 不保证保留预取响应体，单独核对公开配置契约。
+    const loginConfig = await (await page.request.get(origin + options)).json();
+    assert.equal(typeof loginConfig.siteKey, "string");
+    assert.equal(typeof loginConfig.mailAvailable, "boolean");
+    for (const key of ["open", "mode", "invitations", "paused", "secret"])
+      assert(!(key in loginConfig));
     page.on("request", (r) => {
       const path = new URL(r.url()).pathname;
       if (path.startsWith("/api/")) calls.push(path);
@@ -208,7 +237,7 @@ export async function checkInitialLoad(browser: Browser) {
     });
     const [doc, config, current, route] = await Promise.all([
       page.goto(`${origin}/login`, { waitUntil: "commit" }),
-      page.waitForResponse(origin + registration),
+      page.waitForResponse(origin + options),
       page.waitForResponse(origin + session),
       page.waitForResponse((r) => /\/assets\/login-(?!options-)[\w-]+\.js$/.test(r.url())),
       page.waitForRequest("**/assets/entry.client-*.js"),
@@ -239,7 +268,7 @@ export async function checkInitialLoad(browser: Browser) {
     assert.equal(await email.inputValue(), "early@example.test");
     assert.equal(await password.inputValue(), "typing-before-hydration");
     assert.deepEqual(failures, []);
-    assert.deepEqual([...calls].sort(), [registration, session].sort());
+    assert.deepEqual([...calls].sort(), [options, session].sort());
     assert(await page.evaluate(() => !window.__ioaTake));
     const refreshed = page.waitForResponse(origin + session);
     await page.evaluate(() =>
@@ -280,9 +309,9 @@ export async function checkLoginChallenge(browser: Browser) {
         remove() {},
       };
     });
-    await page.route("**/api/v1/registration", (route) =>
+    await page.route("**/api/v1/login-options", (route) =>
       route.fulfill({
-        json: { open: false, siteKey: "isolated", github: true },
+        json: { mailAvailable: true, siteKey: "isolated", github: true },
       }),
     );
     let starts = 0;
@@ -327,29 +356,27 @@ export async function checkLoginChallenge(browser: Browser) {
     await ready(false);
     await widget.dispatchEvent("callback");
     await ready(true);
-    // 二次会话检查尚未返回时，安全验证令牌也可能过期。
-    await page.route(
-      "**/api/auth/get-session",
-      async (route) => {
-        await widget.dispatchEvent("expired-callback");
-        await page.waitForFunction(
-          () => !(document.querySelector("input[name=challenge]") as HTMLInputElement).value,
-        );
-        await route.fulfill({ body: "null", contentType: "application/json" });
-      },
-      { times: 1 },
-    );
+    let repeated = 0;
+    page.on("request", (req) => {
+      if (new URL(req.url()).pathname === "/api/auth/get-session") repeated++;
+    });
+    // 即使组件状态尚未更新，也不能发送空令牌。
+    await page.locator("input[name=challenge]").evaluate((el) => {
+      (el as HTMLInputElement).value = "";
+    });
     await github.click();
-    await page.getByText("等待安全验证…").waitFor();
     assert.equal(starts, 0);
+    await widget.dispatchEvent("expired-callback");
+    await ready(false);
     await widget.dispatchEvent("callback");
     await ready(true);
     await github.click();
     await page.getByText("请完成安全验证后重试。").waitFor();
     await ready(false);
     assert.equal(starts, 1);
+    assert.equal(repeated, 0);
     console.log(
-      "PASS login waits for challenge, expires during session check, refreshes on return and after rejection",
+      "PASS challenge expiry, empty token, single POST, no extra session and refresh after rejection",
     );
   } finally {
     await page.context().close();
