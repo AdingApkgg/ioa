@@ -28,9 +28,11 @@ const widget = (quiet: boolean) => `window.turnstile = {
       this.quiet = false;
       return "0";
     }
-    const frame = document.createElement('div');
-    frame.style.cssText = 'height:65px;min-width:300px';
-    el.append(frame);
+    const wrapper = document.createElement('div');
+    const frame = document.createElement('span');
+    frame.style.cssText = 'display:inline-block;height:65px;min-width:300px';
+    wrapper.attachShadow({mode:'closed'}).append(frame);
+    el.append(wrapper);
     const id = setTimeout(() => options.callback('fixture'), 80);
     return String(id);
   },
@@ -126,6 +128,8 @@ async function layout(page: Page) {
     await page.getByText("正在确认登录状态…").waitFor();
     assert(await loading.isHidden());
     assert.equal(await page.locator("[data-provider]:enabled").count(), 0);
+    // 行内组件的基线不能在 65px 的验证区下方另留一行间隙。
+    assert.equal(await slot.evaluate((el) => el.clientHeight), 65, "inline widget height");
     assert.deepEqual(await positions(), initial);
     current.resume();
     await page.locator('[data-provider="github"]:enabled').waitFor();
