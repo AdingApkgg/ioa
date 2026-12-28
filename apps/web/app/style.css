@@ -43,11 +43,13 @@ label{display:block;margin:20px 0 8px;font-size:14px;font-weight:600}
 .login button svg{flex:none}
 .login button:enabled:active{filter:brightness(.92)}
 .login [type=submit]:disabled:not([aria-busy=true]){color:#435385;background:#e5eafa;opacity:1}
-/* 配置、脚本和验证框使用同一块空间。允许真实组件向下展开。 */
-[data-ioa-slot]{min-height:65px;margin:16px min(0px,50% - 150px) 0}
+/* 提示和验证框共用一格，交接时不叠加高度。真实组件可向下展开。 */
+[data-ioa-slot]{display:grid;grid-template-columns:100%;min-height:65px;margin:16px min(0px,50% - 150px) 0}
+.check-host,.check-loading{grid-area:1/1}
+.check-host{z-index:1}
 .check-host iframe{display:block}
 .check-loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:65px;font-size:14px;border-radius:12px;color:#526080;background:var(--color-muted)}
-[data-ioa-slot]:has(>div:not(:empty)) .check-loading{display:none}
+[data-ioa-slot]>div:not(:empty)~.check-loading{display:none}
 .social-options{display:flex;flex-wrap:wrap;gap:10px;min-width:0;margin-top:16px}
 .social-options legend{display:flex;align-items:center;gap:14px;width:100%;margin-bottom:12px;color:#596680;font-size:13px}
 .social-options legend::before,.social-options legend::after{content:"";flex:1;border-top:1px solid var(--color-input)}

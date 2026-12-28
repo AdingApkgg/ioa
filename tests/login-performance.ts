@@ -101,6 +101,27 @@ async function layout(page: Page) {
     await page.locator("input[name=challenge]").waitFor({ state: "attached" });
     assert(await loading.isVisible());
     assert.deepEqual(await positions(), initial);
+    // 即使提示比验证框晚一帧隐藏，控件也不能被推走或挡住。
+    const slot = page.locator("[data-ioa-slot]");
+    const overlap = await slot.evaluate((el) => {
+      const host = el.querySelector<HTMLElement>(".check-host");
+      const hint = el.querySelector<HTMLElement>(".check-loading");
+      if (!host || !hint) throw new Error("missing challenge host or hint");
+      const box = document.createElement("div");
+      box.style.height = "65px";
+      host.append(box);
+      hint.style.display = "flex";
+      const { x, y } = box.getBoundingClientRect();
+      const height = el.getBoundingClientRect().height;
+      const reachable = document.elementFromPoint(x + 10, y + 10) === box;
+      box.style.height = "100px";
+      const expanded = el.getBoundingClientRect().height;
+      box.remove();
+      hint.style.removeProperty("display");
+      return { height, reachable, expanded };
+    });
+    assert.deepEqual(overlap, { height: 65, reachable: true, expanded: 100 });
+    assert.deepEqual(await positions(), initial);
     challenge.resume();
     await page.getByText("正在确认登录状态…").waitFor();
     assert(await loading.isHidden());
