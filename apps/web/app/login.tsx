@@ -228,6 +228,7 @@ export default function Login() {
                   const form = e.currentTarget.closest("form");
                   if (!form || busy || waiting || signedIn !== false || !settings?.[provider])
                     return;
+                  const deadline = AbortSignal.timeout(12000);
                   setBusy(true);
                   setMessage("");
                   try {
@@ -237,11 +238,7 @@ export default function Login() {
                       setBusy(false);
                       return;
                     }
-                    const start = post(
-                      "social/start",
-                      { provider, challenge },
-                      AbortSignal.timeout(12000),
-                    );
+                    const start = post("social/start", { provider, challenge }, deadline);
                     prepareWorkspace();
                     const { url } = await start;
                     location.assign(url);
@@ -253,15 +250,16 @@ export default function Login() {
                       return;
                     }
                     refreshChallenge();
+                    // 响应头到达后读正文超时，浏览器也可能抛出 AbortError。
                     setMessage(
-                      err instanceof DOMException && err.name === "TimeoutError"
+                      deadline.aborted
                         ? t(
                             "登录请求超时，请重新验证后再试。",
                             "Sign-in timed out. Verify and try again.",
                           )
-                        : err instanceof Error
+                        : err instanceof ApiError
                           ? err.message
-                          : t("登录失败", "Sign-in failed"),
+                          : t("暂时无法登录，请稍后重试。", "Unable to sign in. Please try again."),
                     );
                     setBusy(false);
                   }

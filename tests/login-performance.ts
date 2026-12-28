@@ -43,10 +43,11 @@ const browser = await chromium.launch({
   ],
 });
 
-async function fixture(page: Page, mode: "cold" | "stalled" | "script" | "quiet") {
+type Mode = "cold" | "stalled" | "script" | "quiet" | "partial" | "gateway";
+async function fixture(page: Page, mode: Mode) {
   const calls: string[] = [];
   const errors: string[] = [];
-  page.setDefaultTimeout(mode === "quiet" ? 18000 : 12000);
+  page.setDefaultTimeout(mode === "quiet" || mode === "partial" ? 18000 : 12000);
   page.on("pageerror", (error) => errors.push(error.message));
   let scriptFailed = mode === "script";
   await page.route("**/*", async (route) => {
@@ -81,12 +82,38 @@ async function fixture(page: Page, mode: "cold" | "stalled" | "script" | "quiet"
       if (req.method() === "POST" && path === start) {
         calls.push(path);
         assert.deepEqual(req.postDataJSON(), { provider: "github", challenge: "fixture" });
+        if (mode === "gateway")
+          return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Gateway</h1>" });
         return route.fulfill({ status: 409, json: { error: "already_signed_in" } });
       }
     }
     errors.push(path);
     return route.abort();
   });
+  if (mode === "partial") {
+    // 头已返回，读取响应体时触发期限。浏览器可能只给出 AbortError。
+    await page.addInitScript((endpoint) => {
+      const send = window.fetch.bind(window);
+      const partial = async (...args: Parameters<typeof window.fetch>) => {
+        const [url, init] = args;
+        const res = await send(url, init);
+        if (new URL(res.url).pathname !== endpoint) return res;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+              init?.signal?.addEventListener(
+                "abort",
+                () => controller.error(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            },
+          }),
+        );
+      };
+      Object.assign(window, { fetch: partial });
+    }, start);
+  }
   await page.addInitScript(() => {
     const seen = new Set<string>();
     function mark(name: string) {
@@ -139,8 +166,19 @@ async function fixture(page: Page, mode: "cold" | "stalled" | "script" | "quiet"
   const count = mode === "stalled" ? 2 : 1;
   assert.deepEqual(calls.sort(), Array(count).fill([options, session]).flat().sort());
   assert.equal(await page.locator("[data-provider]:enabled").count(), 4);
+  const interrupted = mode === "partial" || mode === "gateway";
+  if (interrupted) await page.locator("#email").fill("draft@example.test");
   await github.click();
-  await page.getByRole("link", { name: "绑定或管理外部账号" }).waitFor();
+  if (interrupted) {
+    const notice = page.locator("p[role=alert]");
+    await notice.waitFor();
+    assert.equal(
+      await notice.textContent(),
+      mode === "partial" ? "登录请求超时，请重新验证后再试。" : "暂时无法登录，请稍后重试。",
+    );
+    assert.equal(await page.locator("#email").inputValue(), "draft@example.test");
+    await page.locator('button[data-provider="github"]:enabled').waitFor();
+  } else await page.getByRole("link", { name: "绑定或管理外部账号" }).waitFor();
   // 仅用于回收本页的预取请求，并检查是否有迟到的重复提交。耗时只读前面记录的时点。
   await page.waitForLoadState("networkidle");
   assert.equal(calls.length, count * 2 + 1);
@@ -218,6 +256,8 @@ try {
     "stalled",
     "script",
     "quiet",
+    "partial",
+    "gateway",
   ] as const) {
     const page = await browser.newPage({ viewport: { width: 390, height: 860 }, locale: "zh-CN" });
     try {
