@@ -1,4 +1,4 @@
-import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Fingerprint } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Challenge, LoadError, useFormSettings } from "./components/challenge";
@@ -6,7 +6,7 @@ import { useLanguage } from "./components/language";
 import { ProviderIcon } from "./components/provider-icon";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { ApiError, post, socialLabels, socialProviders } from "./lib/api";
+import { ApiError, post, type SocialProvider, socialLabels, socialProviders } from "./lib/api";
 import { keyLogin } from "./lib/factors";
 import { prepareWorkspace } from "./lib/initial";
 import { hintedChallenge, loginOptions, preloadChallenge } from "./lib/login-options";
@@ -18,7 +18,8 @@ export default function Login() {
   const navigate = useNavigate();
   const { settings, loadFailed, retrySettings, nonce, waiting, setVerified, refreshChallenge } =
     useFormSettings("login");
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<SocialProvider | "password" | "passkey">();
+  const busy = pending !== undefined;
   const [reveal, setReveal] = useState(false);
   const [signedIn, setSignedIn] = useState<boolean>();
   const sessionVersion = useRef(0);
@@ -30,7 +31,7 @@ export default function Login() {
     if (import.meta.env.VITE_IOA_PRODUCTION && !location.search) preloadChallenge();
     setMounted(true);
     function restored(event: PageTransitionEvent) {
-      if (event.persisted) setBusy(false);
+      if (event.persisted) setPending(undefined);
     }
     window.addEventListener("pageshow", restored);
     return () => window.removeEventListener("pageshow", restored);
@@ -111,29 +112,46 @@ export default function Login() {
       </>
     );
   }
+  const showChallenge = settings ? !!settings.siteKey : !loadFailed && reserveChallenge;
+  function providerStatus() {
+    if (pending && pending !== "password" && pending !== "passkey") {
+      const name = socialLabels[pending];
+      return t(`正在前往 ${name}…`, `Opening ${name}…`);
+    }
+    // 预渲染页会按配置裁剪验证框。提示要等配置返回，否则首屏文字不一致会重建表单。
+    if (settings?.siteKey && waiting)
+      return t("验证后可用第三方登录", "Verify to use social sign-in");
+    if (!waiting && signedIn === undefined && !sessionFailed)
+      return t("正在确认登录状态…", "Checking your session…");
+    return t("第三方登录", "Sign in with");
+  }
   return (
-    <>
-      {toggle}
-      <p className="eyebrow">iOA</p>
-      <h1>{t("登录 iOA", "Sign in to iOA")}</h1>
-      <p className="lead">
-        {mounted && hash === "#email-updated"
-          ? "登录邮箱已更改，请用新邮箱重新登录。"
-          : mounted && hash === "#password-updated"
-            ? "密码已修改，请用新密码重新登录。"
-            : t("使用邮箱和密码继续。", "Continue with your email and password.")}
-      </p>
+    <div className="login" lang={t("zh-CN", "en")}>
+      <div className="login-head">
+        <h1>{t("登录 iOA", "Sign in to iOA")}</h1>
+        {toggle}
+      </div>
+      {mounted && hash === "#email-updated" && (
+        <p role="status">
+          {t("登录邮箱已更改，请用新邮箱重新登录。", "Use your new email to sign in.")}
+        </p>
+      )}
+      {mounted && hash === "#password-updated" && (
+        <p role="status">
+          {t("密码已修改，请用新密码重新登录。", "Use your new password to sign in.")}
+        </p>
+      )}
       <form
         method="post"
         onSubmit={async (e) => {
           e.preventDefault();
           if (busy || waiting) return;
-          const fields = new FormData(e.currentTarget);
-          if (settings?.siteKey && !fields.get("challenge")) return;
-          setBusy(true);
-          setMessage("");
-          const query = window.location.search.slice(1);
           try {
+            const fields = new FormData(e.currentTarget);
+            if (settings?.siteKey && !fields.get("challenge")) return;
+            setPending("password");
+            setMessage("");
+            const query = window.location.search.slice(1);
             await submit("sign-in/email", {
               email: fields.get("email"),
               password: fields.get("password"),
@@ -143,7 +161,7 @@ export default function Login() {
           } catch (err) {
             refreshChallenge();
             setMessage(err instanceof Error ? err.message : "请检查网络后重试。");
-            setBusy(false);
+            setPending(undefined);
           }
         }}
       >
@@ -168,24 +186,30 @@ export default function Login() {
           />
           <button
             type="button"
-            aria-label={reveal ? "隐藏密码" : "显示密码"}
+            aria-label={reveal ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
             className="absolute right-0 top-0 grid h-12 w-12 place-items-center text-slate-500"
             onClick={() => setReveal(!reveal)}
           >
             {reveal ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
         </div>
-        {!settings && !loadFailed && reserveChallenge && (
-          <div aria-hidden="true" data-ioa-slot="" className="my-4 h-[65px]" />
+        {showChallenge && (
+          <div data-ioa-slot="">
+            <Challenge
+              key={nonce}
+              siteKey={settings?.siteKey}
+              action="login"
+              t={t}
+              onRetry={refreshChallenge}
+              onReadyChange={setVerified}
+            />
+            {waiting && (
+              <span role="status" className="check-loading">
+                {t("正在加载安全验证…", "Loading security check…")}
+              </span>
+            )}
+          </div>
         )}
-        <Challenge
-          key={nonce}
-          siteKey={settings?.siteKey}
-          action="login"
-          t={t}
-          onRetry={refreshChallenge}
-          onReadyChange={setVerified}
-        />
         {(loadFailed || (sessionFailed && !search)) && (
           <LoadError
             t={t}
@@ -197,25 +221,25 @@ export default function Login() {
             }}
           />
         )}
-        {notice && <p role="alert">{notice}</p>}
-        <Button className="mt-7" type="submit" disabled={busy || waiting}>
-          {busy
-            ? t("正在登录…", "Signing in…")
-            : waiting && !loadFailed
-              ? t("等待安全验证…", "Waiting for verification…")
-              : t("登录并继续", "Sign in")}{" "}
-          <ArrowRight size={18} />
+        {notice && (
+          <p role="alert" tabIndex={-1} ref={focusError}>
+            {notice}
+          </p>
+        )}
+        <Button type="submit" aria-busy={pending === "password"} disabled={busy || waiting}>
+          {pending === "password" ? t("正在登录…", "Signing in…") : t("登录并继续", "Sign in")}
+          {pending !== "password" && <ArrowRight size={18} />}
         </Button>
         {providers.length > 0 && (
-          <fieldset
-            className="social-options"
-            aria-label={t("第三方登录", "Sign in with")}
-            aria-busy={waiting || signedIn !== false}
-          >
+          <fieldset className="social-options" aria-label={t("第三方登录", "Sign in with")}>
+            <legend>
+              <span role="status">{providerStatus()}</span>
+            </legend>
             {providers.map((provider) => (
               <Button
                 key={provider}
                 data-provider={provider}
+                aria-busy={pending === provider}
                 aria-label={t(
                   `使用 ${socialLabels[provider]} 登录`,
                   `Sign in with ${socialLabels[provider]}`,
@@ -229,15 +253,12 @@ export default function Login() {
                   if (!form || busy || waiting || signedIn !== false || !settings?.[provider])
                     return;
                   const deadline = AbortSignal.timeout(12000);
-                  setBusy(true);
+                  const challenge = new FormData(form).get("challenge");
+                  if (!form.isConnected || (settings.siteKey && !challenge)) return;
+                  setPending(provider);
                   setMessage("");
                   try {
                     // 跨标签会话变化由同一次 POST 判定。服务端在消费验证令牌前返回 409。
-                    const challenge = new FormData(form).get("challenge");
-                    if (!form.isConnected || (settings?.siteKey && !challenge)) {
-                      setBusy(false);
-                      return;
-                    }
                     const start = post("social/start", { provider, challenge }, deadline);
                     prepareWorkspace();
                     const { url } = await start;
@@ -246,7 +267,7 @@ export default function Login() {
                     if (err instanceof ApiError && err.code === "already_signed_in") {
                       sessionVersion.current++;
                       setSignedIn(true);
-                      setBusy(false);
+                      setPending(undefined);
                       return;
                     }
                     refreshChallenge();
@@ -261,11 +282,11 @@ export default function Login() {
                           ? err.message
                           : t("暂时无法登录，请稍后重试。", "Unable to sign in. Please try again."),
                     );
-                    setBusy(false);
+                    setPending(undefined);
                   }
                 }}
               >
-                <ProviderIcon name={provider} />
+                {pending !== provider && <ProviderIcon name={provider} />}
                 {socialLabels[provider]}
               </Button>
             ))}
@@ -273,23 +294,34 @@ export default function Login() {
         )}
       </form>
       <Button
-        className="mt-3"
+        className="passkey"
+        aria-busy={pending === "passkey"}
         variant="outline"
         disabled={busy || !mounted}
         onClick={async () => {
-          setBusy(true);
+          if (busy) return;
+          setPending("passkey");
+          setMessage("");
           try {
             prepareWorkspace();
             await keyLogin();
             if (location.search) window.location.assign(`/consent${location.search}`);
             else await navigate(afterLogin("/account"), { replace: true });
           } catch {
-            setMessage("未完成通行密钥验证，可使用密码登录。");
-            setBusy(false);
+            setMessage(
+              t(
+                "未完成通行密钥验证，可使用密码登录。",
+                "Passkey verification was cancelled or failed. Try your password.",
+              ),
+            );
+            setPending(undefined);
           }
         }}
       >
-        {t("使用通行密钥登录", "Sign in with a passkey")}
+        {pending !== "passkey" && <Fingerprint size={19} />}
+        {pending === "passkey"
+          ? t("正在验证通行密钥…", "Checking passkey…")
+          : t("使用通行密钥登录", "Sign in with a passkey")}
       </Button>
       <div className="flex justify-between">
         <Link
@@ -307,6 +339,11 @@ export default function Login() {
           {t("注册账号", "Create account")}
         </Link>
       </div>
-    </>
+    </div>
   );
+}
+
+// 提交按钮禁用后，键盘焦点可能回到页面起点。用户若已回到输入框则不要打断。
+function focusError(el: HTMLParagraphElement | null) {
+  if (el && document.activeElement === document.body) el.focus();
 }

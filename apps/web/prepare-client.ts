@@ -74,6 +74,7 @@ assert(sheet?.[1] && login.includes(marker) && login.includes('data-provider="go
 const css = await readFile(dir + sheet[1], "utf8");
 assert(!/<\/style/i.test(css) && Buffer.byteLength(css) < 65536);
 assert(!css.includes(".workspace"), "workspace styles must load with their routes");
+assert(!css.includes(".app-mark"), "app identity styles must load with their routes");
 const template = login
   .replace(marker, () => `<script>${script}</script>${marker}`)
   // 保留路由生成的 link 供 React 水合匹配。屏幕直接使用内联样式，外链不阻塞首次绘制。
@@ -84,7 +85,8 @@ const template = login
   );
 // 用包含全部入口的模板控制首屏传输量，避免工作区依赖重新进入登录页。
 if (process.env.VITE_IOA_PRODUCTION === "1") {
-  assert(gzipSync(template).length <= 12 * 1024, "login template exceeds 12 KiB gzip budget");
+  const bytes = gzipSync(template).length;
+  assert(bytes <= 12 * 1024, `login template exceeds 12 KiB gzip budget (${bytes} bytes)`);
 }
 await mkdir("../../dist", { recursive: true });
 await rename(loginPath, "../../dist/login.html");

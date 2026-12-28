@@ -172,7 +172,7 @@ export function Challenge({
   if (!siteKey) return null;
   return (
     <>
-      <div className="my-4" ref={ref} />
+      <div className={action === "login" ? "check-host" : "my-4"} ref={ref} />
       <input type="hidden" name="challenge" value={token} />
       {(failed || delayed) && (
         <div role={failed ? "alert" : "status"}>

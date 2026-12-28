@@ -1,5 +1,6 @@
 import { Blocks, BookOpen, Cloud, Compass, Music2, Orbit } from "lucide-react";
 import { type AppIcon, appIcons } from "../../../../packages/auth/app-icons";
+import "../app-identity.css";
 
 const symbols = {
   blocks: Blocks,

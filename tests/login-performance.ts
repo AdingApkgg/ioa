@@ -28,6 +28,9 @@ const widget = (quiet: boolean) => `window.turnstile = {
       this.quiet = false;
       return "0";
     }
+    const frame = document.createElement('div');
+    frame.style.cssText = 'height:65px;min-width:300px';
+    el.append(frame);
     const id = setTimeout(() => options.callback('fixture'), 80);
     return String(id);
   },
@@ -43,8 +46,96 @@ const browser = await chromium.launch({
   ],
 });
 
+// 用请求闸门逐段核对可见状态，不靠睡眠猜测脚本、验证或网络谁先到。
+function pause() {
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  return { wait, resume };
+}
+async function layout(page: Page) {
+  const { calls, errors } = await intercept(page, "gateway");
+  const entry = pause();
+  const challenge = pause();
+  const current = pause();
+  const reply = pause();
+  for (const [pattern, gate] of [
+    ["**/assets/entry.client-*.js", entry],
+    ["https://challenges.cloudflare.com/turnstile/v0/api.js*", challenge],
+    [origin + session, current],
+    [origin + start, reply],
+  ] as const) {
+    await page.route(pattern, async (route) => {
+      await gate.wait;
+      await route.fallback();
+    });
+  }
+  const controls = page.locator("#email, #password, [type=submit], [data-provider], .passkey");
+  const positions = () =>
+    controls.evaluateAll((list) =>
+      list.map((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        if (
+          width < 44 ||
+          height < 44 ||
+          x < 0 ||
+          x + width > innerWidth ||
+          y < 0 ||
+          y + height > innerHeight
+        )
+          throw new Error("login control outside viewport");
+        return [x, y, width, height];
+      }),
+    );
+  try {
+    await page.goto(`${origin}/login`, { waitUntil: "commit" });
+    const loading = page.getByText("正在加载安全验证…");
+    await loading.waitFor();
+    await page.locator(".passkey").waitFor();
+    const initial = await positions();
+    assert.equal(initial.length, 8);
+    assert.equal(await page.locator("[data-provider]:enabled").count(), 0);
+    await page.locator("#email").fill("draft@example.test");
+    entry.resume();
+    await page.locator("input[name=challenge]").waitFor({ state: "attached" });
+    assert(await loading.isVisible());
+    assert.deepEqual(await positions(), initial);
+    challenge.resume();
+    await page.getByText("正在确认登录状态…").waitFor();
+    assert(await loading.isHidden());
+    assert.equal(await page.locator("[data-provider]:enabled").count(), 0);
+    assert.deepEqual(await positions(), initial);
+    current.resume();
+    await page.locator('[data-provider="github"]:enabled').waitFor();
+    const github = page.getByRole("button", { name: "使用 GitHub 登录" });
+    await github.press("Enter");
+    await page.getByRole("status").filter({ hasText: "正在前往 GitHub" }).waitFor();
+    assert.deepEqual(await positions(), initial);
+    assert.equal(await page.locator('button[aria-busy="true"]').count(), 1);
+    assert.equal(await github.getAttribute("aria-busy"), "true");
+    assert.equal(await page.locator("[type=submit]").innerText(), "登录并继续");
+    assert.equal(await page.locator("[data-provider]:enabled").count(), 0);
+    assert.equal(
+      await github.evaluate((el) => getComputedStyle(el, "::before").animationName),
+      "none",
+    );
+    assert.equal(await page.locator("#email").inputValue(), "draft@example.test");
+    reply.resume();
+    await page.locator("p[role=alert]:focus").waitFor();
+    await page.locator('[data-provider="github"]:enabled').waitFor();
+    assert.equal(await page.locator("#email").inputValue(), "draft@example.test");
+    assert.deepEqual(calls.slice(0, 2).sort(), [options, session].sort());
+    assert.deepEqual(calls.slice(2), [start]);
+    assert.deepEqual(errors, []);
+    console.log("PASS stable sign-in controls and keyboard feedback", page.viewportSize());
+  } finally {
+    for (const gate of [entry, challenge, current, reply]) gate.resume();
+  }
+}
+
 type Mode = "cold" | "stalled" | "script" | "quiet" | "partial" | "gateway";
-async function fixture(page: Page, mode: Mode) {
+async function intercept(page: Page, mode: Mode) {
   const calls: string[] = [];
   const errors: string[] = [];
   page.setDefaultTimeout(mode === "quiet" || mode === "partial" ? 18000 : 12000);
@@ -90,6 +181,16 @@ async function fixture(page: Page, mode: Mode) {
     errors.push(path);
     return route.abort();
   });
+  return {
+    calls,
+    errors,
+    recoverScript() {
+      scriptFailed = false;
+    },
+  };
+}
+async function fixture(page: Page, mode: Mode) {
+  const { calls, errors, recoverScript } = await intercept(page, mode);
   if (mode === "partial") {
     // 头已返回，读取响应体时触发期限。浏览器可能只给出 AbortError。
     await page.addInitScript((endpoint) => {
@@ -155,7 +256,7 @@ async function fixture(page: Page, mode: Mode) {
     if (mode === "quiet")
       await page.getByRole("status").filter({ hasText: "仍在等待验证" }).waitFor();
     assert(await github.isDisabled());
-    scriptFailed = false;
+    recoverScript();
     await retry.click();
   }
   await page.waitForFunction(
@@ -246,6 +347,17 @@ async function checkAccount() {
 }
 try {
   await checkAccount();
+  for (const viewport of [
+    { width: 320, height: 640 },
+    { width: 1280, height: 800 },
+  ]) {
+    const page = await browser.newPage({ viewport, reducedMotion: "reduce", locale: "zh-CN" });
+    try {
+      await layout(page);
+    } finally {
+      await page.context().close();
+    }
+  }
   const samples: Awaited<ReturnType<typeof fixture>>[] = [];
   for (const mode of [
     "cold",

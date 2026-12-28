@@ -1,0 +1,30 @@
+/* 授权页、设备确认和工作区的应用标识由相应路由加载。 */
+.device-app{font-size:18px;font-weight:650;margin-bottom:5px}
+.device-match{display:flex;align-items:center;gap:9px;margin:22px 0 20px;line-height:1.7}
+.device-match input{flex:none;width:18px;height:18px;accent-color:#354fc4}
+.device-match strong{font-family:monospace;font-size:16px;letter-spacing:.06em}
+.brand-pair{display:flex;align-items:center;gap:9px;overflow-wrap:anywhere}
+.app-mark{--mark:#495bd8;display:inline-grid;place-items:center;flex:none;vertical-align:middle;width:34px;height:34px;border-radius:11px;color:white;background:linear-gradient(150deg,color-mix(in srgb,var(--mark),white 22%),var(--mark) 75%);box-shadow:inset 0 1px 0 #ffffff48,0 2px 5px #1e34631a}
+.app-mark[data-icon=book]{--mark:#0f8172}
+.app-mark[data-icon=compass]{--mark:#b6532c}
+.app-mark[data-icon=music]{--mark:#b53879}
+.app-mark[data-icon=cloud]{--mark:#1176bc}
+.app-mark[data-icon=orbit]{--mark:#7643b5}
+.app-mark svg{width:60%;height:60%;color:white}
+h1 .app-mark{width:42px;height:42px;border-radius:14px}
+.permissions{border-top:1px solid #e1e6f1;padding:16px 0 24px;display:grid;gap:18px}
+.permissions li{display:flex;gap:14px;font-size:14px}
+.permissions svg{color:#354fc4;margin-top:2px;flex:none}
+.permissions strong{font-weight:620}
+.permissions p{font-size:13px;color:#596680;margin-top:3px}
+@media(max-width:740px){
+ .inner:has(.permissions) .permissions{gap:11px;padding:12px 0 16px}
+ .panel:has(.permissions) .scene{min-height:76px;padding:16px 26px}
+ .panel:has(.permissions) .content{padding-top:18px}
+ .inner:has(.permissions) .lead{margin-bottom:10px}
+}
+@media(prefers-color-scheme:dark){
+ .permissions{border-color:#36486c}
+ .permissions svg{color:#aabaff}
+ .permissions p{color:#bcc9dd}
+}
